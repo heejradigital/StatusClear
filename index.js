@@ -1067,7 +1067,7 @@ async function probeVideo(filePath, binPath) {
     return new Promise((resolve) => {
         const args = [
             '-v', 'error',
-            '-show_entries', 'stream=codec_type,codec_name,width,height,bit_rate,duration,r_frame_rate,avg_frame_rate,color_transfer,color_primaries,color_space,channels,sample_rate',
+            '-show_entries', 'stream=index,codec_type,codec_name,width,height,bit_rate,duration,r_frame_rate,avg_frame_rate,color_transfer,color_primaries,color_space,channels,sample_rate',
             '-show_entries', 'format=duration,bit_rate',
             '-of', 'json',
             filePath
@@ -1083,6 +1083,7 @@ async function probeVideo(filePath, binPath) {
             let colorTransfer = '';
             let colorPrimaries = '';
             let hasAudio = false;
+            let audioStreamIndex = null;
             let audioCodec = '';
             let audioChannels = 0;
             let audioSampleRate = 0;
@@ -1092,7 +1093,12 @@ async function probeVideo(filePath, binPath) {
                     const info = JSON.parse(stdout);
                     const streams = Array.isArray(info.streams) ? info.streams : [];
                     const vStream = streams.find(s => s.codec_type === 'video') || streams[0];
-                    const aStream = streams.find(s => s.codec_type === 'audio') || null;
+                    const audioStreams = streams.filter(s => s.codec_type === 'audio');
+                    const decodableAudioStreams = audioStreams.filter(s => {
+                        const cname = String(s.codec_name || '').toLowerCase();
+                        return cname && cname !== 'none' && cname !== 'apac';
+                    });
+                    const aStream = decodableAudioStreams.find(s => String(s.codec_name || '').toLowerCase() === 'aac') || decodableAudioStreams[0] || null;
 
                     const rawDur = info.format?.duration || vStream?.duration;
                     const parsedDur = Number(rawDur);
@@ -1126,8 +1132,9 @@ async function probeVideo(filePath, binPath) {
                         isHDR = true;
                     }
 
-                    if (aStream) {
+                    if (aStream && aStream.index !== undefined && aStream.index !== null && !isNaN(Number(aStream.index))) {
                         hasAudio = true;
+                        audioStreamIndex = Number(aStream.index);
                         audioCodec = String(aStream.codec_name || '').toLowerCase();
                         audioChannels = Number(aStream.channels || 0);
                         audioSampleRate = Number(aStream.sample_rate || 0);
@@ -1158,6 +1165,7 @@ async function probeVideo(filePath, binPath) {
                 isPreCompressed,
                 isWaPreCompressed,
                 hasAudio,
+                audioStreamIndex,
                 audioCodec,
                 audioChannels,
                 audioSampleRate,
@@ -1287,7 +1295,10 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
     return new Promise((resolve, reject) => {
         const durationSec = Number(probeInfo?.duration || 0);
         const isHDR = !!probeInfo?.isHDR;
-        const hasAudio = !!probeInfo?.hasAudio;
+        const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
+            ? Number(probeInfo.audioStreamIndex)
+            : null;
+        const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
         const canCopyWaAudio = !!probeInfo?.canCopyWaAudio;
 
         const {
@@ -1314,11 +1325,16 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
 
         const args = [
             '-y',
+            '-ignore_unknown',
             '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath,
-            '-map', '0:v:0',
-            '-map', '0:a:0?',
+            '-map', '0:v:0'
+        ];
+        if (hasAudio) {
+            args.push('-map', `0:${audioStreamIndex}`);
+        }
+        args.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
@@ -1345,7 +1361,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
             '-color_range', 'tv'
-        ];
+        );
 
         if (hasAudio && canCopyWaAudio) {
             args.push('-c:a', 'copy');
@@ -1392,7 +1408,10 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
 async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, startSec, clipDur) {
     return new Promise((resolve, reject) => {
         const isHDR = !!probeInfo?.isHDR;
-        const hasAudio = !!probeInfo?.hasAudio;
+        const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
+            ? Number(probeInfo.audioStreamIndex)
+            : null;
+        const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
 
         const {
             is4K,
@@ -1413,13 +1432,18 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
 
         const args = [
             '-y',
+            '-ignore_unknown',
             '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-ss', String(startSec),
             '-i', inputPath,
             '-t', String(clipDur),
-            '-map', '0:v:0',
-            '-map', '0:a:0?',
+            '-map', '0:v:0'
+        ];
+        if (hasAudio) {
+            args.push('-map', `0:${audioStreamIndex}`);
+        }
+        args.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
@@ -1446,7 +1470,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
             '-color_range', 'tv'
-        ];
+        );
 
         if (hasAudio) {
             args.push(
@@ -1514,12 +1538,13 @@ function cleanupStaleTempMedia(maxAgeMs = 15 * 60 * 1000) {
     }
 }
 
-async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, isHDR, maxDurationSec = 90, isPreCompressed = false) {
+async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, isHDR, maxDurationSec = 90, isPreCompressed = false, audioStreamIndex = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
     return new Promise((resolve, reject) => {
         const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
         const hasCas = checkCasSupport(binPath);
         const sharpFilter = hasCas ? 'cas=strength=0.14' : 'unsharp=5:5:0.14:5:5:0.0';
+        const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
 
         const filterParts = [];
         if (isHDR) {
@@ -1540,6 +1565,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         const vfChain = filterParts.join(',');
         const args = [
             '-y',
+            '-ignore_unknown',
             '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath
@@ -1547,9 +1573,11 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         if (maxDurationSec > 0) {
             args.push('-t', String(maxDurationSec));
         }
+        args.push('-map', '0:v:0');
+        if (hasValidAudio) {
+            args.push('-map', `0:${Number(audioStreamIndex)}`);
+        }
         args.push(
-            '-map', '0:v:0',
-            '-map', '0:a:0?',
             '-map_metadata', '-1',
             '-sn',
             '-dn',
@@ -1575,12 +1603,20 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
-            '-color_range', 'tv',
-            '-af', 'aresample=async=1:first_pts=0',
-            '-c:a', 'aac',
-            '-b:a', '192k',
-            '-ac', '2',
-            '-ar', '48000',
+            '-color_range', 'tv'
+        );
+        if (hasValidAudio) {
+            args.push(
+                '-af', 'aresample=async=1:first_pts=0',
+                '-c:a', 'aac',
+                '-b:a', '192k',
+                '-ac', '2',
+                '-ar', '48000'
+            );
+        } else {
+            args.push('-an');
+        }
+        args.push(
             '-max_muxing_queue_size', '4096',
             '-movflags', '+faststart',
             '-threads', '2',
@@ -1609,7 +1645,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
     });
 }
 
-async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90) {
+async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90, audioStreamIndex = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
     return new Promise((resolve, reject) => {
         const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
@@ -1618,6 +1654,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         const cleanTransfer = String(sourceTransfer || '').toLowerCase();
         const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
         const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
+        const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
 
         const filterParts = [
             "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
@@ -1637,6 +1674,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         const x265Params = `sao=0:aq-mode=3:aq-strength=1.00:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
         const args = [
             '-y',
+            '-ignore_unknown',
             '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath
@@ -1644,9 +1682,11 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         if (maxDurationSec > 0) {
             args.push('-t', String(maxDurationSec));
         }
+        args.push('-map', '0:v:0');
+        if (hasValidAudio) {
+            args.push('-map', `0:${Number(audioStreamIndex)}`);
+        }
         args.push(
-            '-map', '0:v:0',
-            '-map', '0:a:0?',
             '-map_metadata', '-1',
             '-sn',
             '-dn',
@@ -1669,12 +1709,20 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-colorspace', 'bt2020nc',
             '-color_primaries', 'bt2020',
             '-color_trc', activeTransfer,
-            '-color_range', 'tv',
-            '-af', 'aresample=async=1:first_pts=0',
-            '-c:a', 'aac',
-            '-b:a', '192k',
-            '-ac', '2',
-            '-ar', '48000',
+            '-color_range', 'tv'
+        );
+        if (hasValidAudio) {
+            args.push(
+                '-af', 'aresample=async=1:first_pts=0',
+                '-c:a', 'aac',
+                '-b:a', '192k',
+                '-ac', '2',
+                '-ar', '48000'
+            );
+        } else {
+            args.push('-an');
+        }
+        args.push(
             '-max_muxing_queue_size', '4096',
             '-movflags', '+faststart',
             '-threads', '2',
@@ -6898,7 +6946,7 @@ async function startBot() {
                                 const hdrFileName = `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, hdrFileName);
                                 console.log(`[FFmpeg TikTok HDR10+] 1080p${targetFps} 10-bit HEVC hvc1 ${targetBitrate} VBV (+faststart, aresample) | sao=0 | Transfer: ${colorTransfer || 'sdr->smpte2084'} | PreCompressed: ${isPreCompressed} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0);
+                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
 
                                 const hdrSent = await safeSendMessage(sock, remoteJid, {
                                     document: { stream: fs.createReadStream(outputPath) },
@@ -6932,7 +6980,7 @@ async function startBot() {
                                 const ttFileName = `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, ttFileName);
                                 console.log(`[FFmpeg TikTok Crystal] 1080p${targetFps} ${targetBitrate} VBV (+faststart, aresample) | bf=2 | CAS 0.14 | PreCompressed: ${isPreCompressed} | HDR: ${isHDR} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed);
+                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
 
                                 const ttSent = await safeSendMessage(sock, remoteJid, {
                                     document: { stream: fs.createReadStream(outputPath) },
@@ -7751,7 +7799,7 @@ async function handleTelegramMessage(tgMsg) {
                     const { targetFps, targetBitrate } = getTikTokEncodeSpec(sourceFps);
                     if (targetMode === 'TTHDR') {
                         outputPath = path.join(TEMP_DIR, `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`);
-                        await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0);
+                        await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
                         await sendTelegramMedia(chatId, 'document', outputPath, null, msgId);
                         const preCompNotice = isPreCompressed
                             ? `⚠️ Nota Penting: Video asal dikesan telah dimampatkan sebelum sampai ke bot. Hantar sebagai File tanpa compression.\n\n`
@@ -7767,7 +7815,7 @@ async function handleTelegramMessage(tgMsg) {
                         );
                     } else if (targetMode === 'TT') {
                         outputPath = path.join(TEMP_DIR, `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`);
-                        await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed);
+                        await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
                         await sendTelegramMedia(chatId, 'document', outputPath, null, msgId);
                         const preCompNotice = isPreCompressed
                             ? `⚠️ Nota Penting: Video asal dikesan telah dimampatkan sebelum sampai ke bot. Hantar sebagai File tanpa compression.\n\n`
