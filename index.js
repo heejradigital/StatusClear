@@ -402,6 +402,57 @@ function isGenericDisplayName(rawName) {
     return /^(ahli|pengguna|member|customer|hitpay payment|user\s*\d*)$/i.test(cleaned);
 }
 
+function getTodayMalaysiaDate() {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' });
+}
+
+function ensureDailyFreeUsage(u) {
+    if (!u || typeof u !== 'object') return { date: getTodayMalaysiaDate(), videos: 0, photos: 0 };
+    const todayMYT = getTodayMalaysiaDate();
+    if (!u.dailyFreeUsage || typeof u.dailyFreeUsage !== 'object' || u.dailyFreeUsage.date !== todayMYT) {
+        u.dailyFreeUsage = { date: todayMYT, videos: 0, photos: 0 };
+    } else {
+        u.dailyFreeUsage.videos = Number(u.dailyFreeUsage.videos || 0);
+        u.dailyFreeUsage.photos = Number(u.dailyFreeUsage.photos || 0);
+    }
+    return u.dailyFreeUsage;
+}
+
+function incrementDailyFreeUsage(userKey, mediaKind) {
+    try {
+        const latestUsers = loadUsers();
+        const u = latestUsers[userKey] || Object.values(latestUsers).find(x => x.phone === userKey || x.lid === userKey);
+        if (!u) return;
+        const usage = ensureDailyFreeUsage(u);
+        if (mediaKind === 'photo') usage.photos += 1;
+        else if (mediaKind === 'video') usage.videos += 1;
+        saveUsers(latestUsers);
+    } catch (err) {
+        console.error('[DailyFreeUsage Increment Error]:', err.message);
+    }
+}
+
+const WELCOME_FREE_MESSAGE =
+`Selamat datang ke *Clear Status*.
+
+Anda mendapat akses percuma harian: *1 video & 1 photo* setiap hari untuk mencuba kualiti HD sebenar di WhatsApp Status.
+
+*Cara Guna:*
+1. Hantar video atau gambar menggunakan *Document* (elakkan hantar melalui Camera atau Gallery supaya kualiti tidak pecah).
+2. Jika ingin edit, letak lagu, atau tambah teks, siapkan terlebih dahulu sebelum send ke bot.
+3. Tunggu bot selesai memproses fail, kemudian terus *Forward* ke *Status* anda.
+
+Ingin akses *unlimited usage* (video & photo tanpa had)? Langgan pakej penuh hanya *RM11.99 / 30 hari*.
+
+Reply *subs* untuk melanggan sekarang.`;
+
+const QUOTA_LIMIT_MESSAGE =
+`Quota percuma anda untuk hari ini telah mencapai had (*1 video & 1 photo*). Anda tidak dapat memproses fail ini buat sementara waktu.
+
+Untuk terus menggunakan bot tanpa had (*unlimited usage* video & photo selama 30 hari — *RM11.99* sahaja), sila reply *subs*.
+
+Atau anda boleh tunggu esok untuk menggunakan quota percuma seterusnya (*1 video & 1 photo*).`;
+
 function normalizeUserTiers(u) {
     if (!u || typeof u !== 'object') return u;
     if (u.waExpiredAt === undefined && u.expiredAt) {
@@ -413,6 +464,7 @@ function normalizeUserTiers(u) {
     u.expiredAt = maxExp > 0 ? maxExp : (u.expiredAt || null);
     u.preferredMode = (u.preferredMode === 'WASPLIT' || u.preferredMode === 'TTHDR' || u.preferredMode === 'TT') ? u.preferredMode : 'WA';
     u.telegramChatId = u.telegramChatId || null;
+    ensureDailyFreeUsage(u);
     if (u.realName) u.realName = formatTitleCaseName(u.realName, u.phone);
     if (u.waName) u.waName = formatTitleCaseName(u.waName, u.phone);
     u.name = formatTitleCaseName(u.realName || u.name, u.phone);
@@ -2287,21 +2339,9 @@ async function processCompletedPayment({ paymentId, referenceNumber, customerNam
         const planLabel = 'WhatsApp Status HD';
 
         const welcomeTutorialMessage =
-`✅ *Pendaftaran Berjaya! Akaun Clear Status anda kini AKTIF selama ${days} hari.*
+`Pembayaran disahkan. Akaun *Clear Status* anda kini aktif selama ${days} hari dengan akses *unlimited usage* untuk video dan photo.
 
-*CARA GUNA (SANGAT MUDAH):*
-
-1️⃣ *Hantar Fail Guna DOCUMENT*
-Tekan ikon klip *(📎)* atau *(+)* ➔ pilih *Document* ➔ pilih video atau gambar asal anda.
-⚠️ *PENTING:* Jangan hantar guna ikon *Camera* atau *Gallery*, nanti WhatsApp mampatkan fail awal-awal dan gambar jadi pecah.
-
-2️⃣ *Tunggu Bot Generate*
-Tunggu sebentar sehingga bot selesai memproses fail anda kepada kualiti HD sebenar.
-
-3️⃣ *Terus Forward ke Status*
-Apabila fail siap dihantar oleh bot, terus tekan *Forward* ke *Status* WhatsApp anda, tulis *caption* seperti biasa, dan *post*!
-
-Sila hantar fail pertama anda sebagai *Document* sekarang 👇`;
+Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.`;
 
         if (!isTgUser && currentSock) {
             const targetJid = targetUser.jid || targetUser.altJid || `${targetUser.phone}@s.whatsapp.net`;
@@ -6393,18 +6433,18 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 2. BALASAN '1' / '1.' ➔ PAUTAN CHIP IN ASIA SEGERA (RM11.99)
+            // 2. LANGGANAN ('subs' / 'subscribe' / '1') ➔ PAUTAN CHIP IN ASIA (RM11.99)
             // ---------------------------------------------------------
             const trimmedLower = cleanText.toLowerCase();
-            if (trimmedLower === '1' || trimmedLower === '1.') {
+            if (['subs', '/subs', 'subscribe', '/subscribe'].includes(cmd) || trimmedLower === '1' || trimmedLower === '1.') {
                 if (waActive || isSuperAdmin) {
                     const activeExpStr = isSuperAdmin
                         ? 'Tanpa Had (Super Admin)'
                         : new Date(user.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `✅ *Akaun Clear Status anda masih AKTIF* (Tamat: *${activeExpStr}*).\n\n` +
-                            `Sila hantar video atau gambar asal anda menggunakan *Document* (*📎* ➔ *Document*) untuk diproses ke kualiti HD sebenar.`
+                            `Akaun *Clear Status* anda kini aktif sehingga *${activeExpStr}* dengan akses *unlimited usage*.\n\n` +
+                            `Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.`
                     }, { quoted: msg });
                     continue;
                 }
@@ -6421,7 +6461,7 @@ async function startBot() {
                         phone: phone,
                         formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
                         planType: 'WA',
-                        planTitle: 'WhatsApp Status HD (30 Hari)',
+                        planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
                         days: 30,
                         platform: 'whatsapp',
@@ -6430,9 +6470,9 @@ async function startBot() {
 
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `Baik! Ini pautan bayaran *Clear Status — WhatsApp Status HD (RM11.99 / 30 Hari)* anda 👇\n\n` +
+                            `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
                             `${chipRes.checkout_url}\n\n` +
-                            `✅ Boleh bayar terus guna *DuitNow QR* atau *Online Banking (FPX)*. Akaun akan aktif secara automatik selama 30 hari sejurus pembayaran berjaya!`
+                            `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
                     }, { quoted: msg });
 
                     if (user) {
@@ -6547,7 +6587,7 @@ async function startBot() {
                         phone: phone,
                         formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
                         planType: 'WA',
-                        planTitle: 'WhatsApp Status HD (30 Hari)',
+                        planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
                         days: 30,
                         platform: 'whatsapp',
@@ -6556,9 +6596,9 @@ async function startBot() {
 
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `Baik! Ini pautan bayaran *Clear Status — WhatsApp Status HD (RM11.99 / 30 Hari)* anda 👇\n\n` +
+                            `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
                             `${chipRes.checkout_url}\n\n` +
-                            `✅ Boleh bayar terus guna *DuitNow QR* atau *Online Banking (FPX)*. Akaun akan aktif secara automatik selama 30 hari sejurus pembayaran berjaya!`
+                            `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
                     }, { quoted: msg });
                 } catch (err) {
                     await sendHumanReply(sock, remoteJid, {
@@ -6594,61 +6634,21 @@ async function startBot() {
 
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `✅ *Akaun Clear Status anda AKTIF* (Tamat: *${waStr}*)\n` +
-                            `• Mod Semasa: *${currentModeLabel}*\n` +
-                            `• Kod Referral: *${user.refCode}*\n\n` +
-                            `*CARA GUNA RINGKAS:*\n` +
-                            `1️⃣ Tekan ikon klip *(📎)* ➔ pilih *Document* ➔ hantar video atau gambar asal.\n` +
-                            `2️⃣ Tunggu sebentar sehingga bot selesai memproses kualiti HD sebenar.\n` +
-                            `3️⃣ Terus tekan *Forward* ke *Status* WhatsApp anda & *post*!\n\n` +
+                            `Akaun *Clear Status* anda aktif sehingga *${waStr}* dengan akses *unlimited usage*.\n` +
+                            `• Mod Semasa: *${currentModeLabel}*\n\n` +
+                            `Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.\n` +
                             `• Taip *MODE* untuk tukar antara *WA* (Video Penuh) atau *WASPLIT* (Auto-Potong 60s HD).`
                     }, { quoted: msg });
                 } else {
-                    if (user) {
-                        user.status = 'WAITING';
-                        saveUsers(users);
-                    }
-
-                    let checkoutUrl = '';
-                    try {
-                        const chipRes = await createChipCheckout({
-                            userKey: phone,
-                            phone: phone,
-                            formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
-                            planType: 'WA',
-                            planTitle: 'WhatsApp Status HD (30 Hari)',
-                            amountRM: '11.99',
-                            days: 30,
-                            platform: 'whatsapp',
-                            appliedRefCode: user?.referredByCode || ''
-                        });
-                        checkoutUrl = chipRes.checkout_url;
-                    } catch (chipErr) {
-                        console.error(`[START CHIP ERROR] ${phone}:`, chipErr.message);
-                    }
-
-                    const welcomeCaption = checkoutUrl
-                        ? `Selamat datang ke *Clear Status* ✨\n\n` +
-                          `Muat naik video & gambar ke WhatsApp Status tanpa pecah, kabur, atau patah-patah.\n\n` +
-                          `*PAKEJ WHATSAPP STATUS HD — RM11.99 / 30 Hari*\n` +
-                          `✅ Video HD 60fps lancar & gambar 2560px tajam\n` +
-                          `✅ Sokong format .mov, .heic & semua jenis fail\n` +
-                          `✅ Auto-potong video panjang ikut had Status\n` +
-                          `✅ Tanpa had penggunaan selama 30 hari\n` +
-                          `✅ Pengaktifan automatik 24/7 selepas bayar\n\n` +
-                          `👇 *Klik pautan CHIP In Asia di bawah untuk aktifkan akaun anda sekarang:*\n` +
-                          `${checkoutUrl}`
-                        : `Selamat datang ke *Clear Status* ✨\n\n` +
-                          `Muat naik video & gambar ke WhatsApp Status tanpa pecah, kabur, atau patah-patah.\n\n` +
-                          `${PACKAGE_TEMPLATE}`;
+                    if (user) saveUsers(users);
 
                     if (fs.existsSync(START_BANNER_PATH)) {
                         await sendHumanReply(sock, remoteJid, {
                             image: fs.readFileSync(START_BANNER_PATH)
                         }, { quoted: msg });
-                        await sendCachedMessage(sock, remoteJid, { text: welcomeCaption });
+                        await sendCachedMessage(sock, remoteJid, { text: WELCOME_FREE_MESSAGE });
                     } else {
-                        await sendHumanReply(sock, remoteJid, { text: welcomeCaption }, { quoted: msg });
+                        await sendHumanReply(sock, remoteJid, { text: WELCOME_FREE_MESSAGE }, { quoted: msg });
                     }
                 }
                 continue;
@@ -6765,23 +6765,20 @@ async function startBot() {
                 }
             }
 
-            if (!isActive && !isSuperAdminSender(msg, senderJid, user)) {
-                const isWaiting = user && user.status === 'WAITING';
-                const msgText = isWaiting
-                    ? `AKSES DITANGGUHKAN: MENUNGGU PEMBAYARAN\n\nAkaun anda sedang menunggu pengesahan bayaran. Sila lengkapkan transaksi melalui link CHIP Asia yang telah diberikan atau taip *START* untuk lihat semula pakej.`
-                    : `AKSES DISEKAT: LANGGANAN DIPERLUKAN\n\nFungsi pemprosesan video 60fps & foto QHD+ hanya tersedia untuk ahli active.\n\nTaip *START* untuk melihat pakej langganan rasmi.`;
+            const isPaidOrAdmin = isActive || isSuperAdminSender(msg, senderJid, user);
+            const isPhotoMedia = isDirectImage || isDocImage;
+            const isVideoMedia = isDocVideo;
 
-                await sendHumanReply(sock, remoteJid, { text: msgText }, { quoted: msg });
-                continue;
-            }
-
-            if ((effectiveMode === 'WA' || effectiveMode === 'WASPLIT') && !waActive && !isSuperAdminSender(msg, senderJid, user)) {
-                await sendHumanReply(sock, remoteJid, {
-                    text:
-                        `AKSES WHATSAPP STATUS HD DIPERLUKAN\n\n` +
-                        `Untuk memproses media bagi *WhatsApp Status HD*, sila balas *1* untuk melanggan *WhatsApp Status HD (RM11.99 / 30 Hari)*.`
-                }, { quoted: msg });
-                continue;
+            if (!isPaidOrAdmin && user) {
+                const dailyUsage = ensureDailyFreeUsage(user);
+                if (isPhotoMedia && dailyUsage.photos >= 1) {
+                    await sendHumanReply(sock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
+                    continue;
+                }
+                if (isVideoMedia && dailyUsage.videos >= 1) {
+                    await sendHumanReply(sock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
+                    continue;
+                }
             }
 
             // ---------------------------------------------------------
@@ -6851,6 +6848,10 @@ async function startBot() {
                                     react: { text: '✅', key: msg.key }
                                 });
                             } catch {}
+
+                            if (!isPaidOrAdmin && user?.phone) {
+                                incrementDailyFreeUsage(user.phone, 'photo');
+                            }
 
                             if (user && user.status === 'ACTIVE' && (!user.refSentToExisting || !user.refCode)) {
                                 if (!user.refCode) user.refCode = generateReferralCode(user.name, users);
@@ -7099,6 +7100,10 @@ async function startBot() {
                                         react: { text: '✅', key: msg.key }
                                     });
                                 } catch {}
+
+                                if (!isPaidOrAdmin && user?.phone) {
+                                    incrementDailyFreeUsage(user.phone, 'video');
+                                }
                             }
 
                             if (user && user.status === 'ACTIVE' && (!user.refSentToExisting || !user.refCode)) {
@@ -7491,13 +7496,13 @@ async function handleTelegramMessage(tgMsg) {
     }
 
     const tgTrimmedLower = textContent.trim().toLowerCase();
-    if ((tgTrimmedLower === '1' || tgTrimmedLower === '1.') && !tgMsg.document && !tgMsg.video && !tgMsg.photo) {
+    if ((['subs', '/subs', 'subscribe', '/subscribe'].includes(cmd) || tgTrimmedLower === '1' || tgTrimmedLower === '1.') && !tgMsg.document && !tgMsg.video && !tgMsg.photo) {
         if (waActive || isSuperAdmin) {
             const activeExpStr = isSuperAdmin
                 ? 'Tanpa Had (Super Admin)'
                 : new Date(user.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
             await sendTelegramMessage(chatId,
-                `✅ Akaun Clear Status anda masih AKTIF (Tamat: ${activeExpStr}).\n\nSila hantar video atau gambar asal anda sebagai File tanpa compression untuk diproses ke kualiti HD sebenar.`,
+                `Akaun Clear Status anda kini aktif sehingga ${activeExpStr} dengan akses unlimited usage.\n\nSila hantar fail anda sebagai File tanpa compression, tunggu proses selesai, dan terus Forward ke Status.`,
                 msgId
             );
             return;
@@ -7508,7 +7513,7 @@ async function handleTelegramMessage(tgMsg) {
                 phone: tgKey,
                 formattedName: formatTitleCaseName(fromName, tgKey),
                 planType: 'WA',
-                planTitle: 'WhatsApp Status HD (30 Hari)',
+                planTitle: 'Unlimited 30 Hari',
                 amountRM: '11.99',
                 days: 30,
                 platform: 'telegram',
@@ -7518,9 +7523,9 @@ async function handleTelegramMessage(tgMsg) {
             saveUsers(users);
 
             await sendTelegramMessage(chatId,
-                `Baik! Ini pautan bayaran Clear Status — WhatsApp Status HD (RM11.99 / 30 Hari) anda 👇\n\n` +
+                `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
                 `${chipRes.checkout_url}\n\n` +
-                `✅ Boleh bayar terus guna DuitNow QR atau Online Banking (FPX). Akaun akan aktif secara automatik selama 30 hari sejurus pembayaran berjaya!`,
+                `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
                 msgId
             );
         } catch (err) {
@@ -7538,16 +7543,16 @@ async function handleTelegramMessage(tgMsg) {
                 phone: tgKey,
                 formattedName: formatTitleCaseName(fromName, tgKey),
                 planType: 'WA',
-                planTitle: 'WhatsApp Status HD (30 Hari)',
+                planTitle: 'Unlimited 30 Hari',
                 amountRM: '11.99',
                 days: 30,
                 platform: 'telegram',
                 appliedRefCode: user?.referredByCode || ''
             });
             await sendTelegramMessage(chatId,
-                `Baik! Ini pautan bayaran Clear Status — WhatsApp Status HD (RM11.99 / 30 Hari) anda 👇\n\n` +
+                `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
                 `${chipRes.checkout_url}\n\n` +
-                `✅ Boleh bayar terus guna DuitNow QR atau Online Banking (FPX). Akaun akan aktif secara automatik selama 30 hari sejurus pembayaran berjaya!`,
+                `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
                 msgId
             );
         } catch (err) {
@@ -7573,48 +7578,14 @@ async function handleTelegramMessage(tgMsg) {
                     : (currentMode === 'WASPLIT' ? 'WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)' : 'WhatsApp Status HD (Video Penuh)'));
 
             await sendTelegramMessage(chatId,
-                `✅ Akaun Clear Status anda AKTIF (Tamat: ${waStr})\n` +
-                `• Mod Semasa: ${currentModeLabel}\n` +
-                `• Kod Referral: ${user.refCode}\n\n` +
-                `CARA GUNA RINGKAS:\n` +
-                `1️⃣ Hantar video atau gambar asal sebagai File tanpa compression (maks 20 MB di Telegram).\n` +
-                `2️⃣ Tunggu sebentar sehingga bot selesai memproses kualiti HD sebenar.\n` +
-                `3️⃣ Simpan ke Galeri & muat naik terus ke Status WhatsApp!\n\n` +
+                `Akaun Clear Status anda aktif sehingga ${waStr} dengan akses unlimited usage.\n` +
+                `• Mod Semasa: ${currentModeLabel}\n\n` +
+                `Sila hantar fail anda sebagai File tanpa compression, tunggu proses selesai, dan terus Forward ke Status.\n` +
                 `• Taip /mode untuk tukar antara /wa (Video Penuh) atau /wasplit (Auto-Potong 60s HD).`,
                 msgId
             );
         } else {
-            user.status = 'WAITING';
-            saveUsers(users);
-
-            let checkoutUrl = '';
-            try {
-                const chipRes = await createChipCheckout({
-                    userKey: tgKey,
-                    phone: tgKey,
-                    formattedName: formatTitleCaseName(fromName, tgKey),
-                    planType: 'WA',
-                    planTitle: 'WhatsApp Status HD (30 Hari)',
-                    amountRM: '11.99',
-                    days: 30,
-                    platform: 'telegram',
-                    appliedRefCode: user?.referredByCode || ''
-                });
-                checkoutUrl = chipRes.checkout_url;
-            } catch {}
-
-            const tgWelcomeCaption = checkoutUrl
-                ? `Selamat datang ke Clear Status ✨\n\n` +
-                  `Muat naik video & gambar ke WhatsApp Status tanpa pecah, kabur, atau patah-patah.\n\n` +
-                  `PAKEJ WHATSAPP STATUS HD — RM11.99 / 30 Hari\n` +
-                  `✅ Video HD 60fps lancar & gambar 2560px tajam\n` +
-                  `✅ Sokong format .mov, .heic & semua jenis fail\n` +
-                  `✅ Auto-potong video panjang ikut had Status\n` +
-                  `✅ Tanpa had penggunaan selama 30 hari\n` +
-                  `✅ Pengaktifan automatik 24/7 selepas bayar\n\n` +
-                  `👇 Klik pautan CHIP In Asia di bawah untuk aktifkan akaun anda sekarang:\n` +
-                  `${checkoutUrl}`
-                : `Selamat datang ke Clear Status ✨\n\n${cleanPkgTemplate}`;
+            const tgWelcomeCaption = WELCOME_FREE_MESSAGE.replace(/\*/g, '');
 
             if (fs.existsSync(START_BANNER_PATH)) {
                 try {
@@ -7708,20 +7679,17 @@ async function handleTelegramMessage(tgMsg) {
         }
     }
 
-    if (!isActive && !isSuperAdmin) {
-        await sendTelegramMessage(chatId,
-            `AKSES DISEKAT: LANGGANAN DIPERLUKAN\n\nFungsi pemprosesan video 60fps & foto QHD+ hanya tersedia untuk ahli active. Hantar /start untuk melanggan atau /link <KOD>.`,
-            msgId
-        );
-        return;
-    }
-
-    if ((effectiveMode === 'WA' || effectiveMode === 'WASPLIT') && !waActive && !isSuperAdmin) {
-        await sendTelegramMessage(chatId,
-            `Untuk memproses media bagi WhatsApp Status HD, sila balas 1 untuk melanggan WhatsApp Status HD (RM11.99 / 30 Hari).`,
-            msgId
-        );
-        return;
+    const isTgPaidOrAdmin = isActive || isSuperAdmin;
+    if (!isTgPaidOrAdmin) {
+        const tgDailyUsage = ensureDailyFreeUsage(user);
+        if (isTgImage && tgDailyUsage.photos >= 1) {
+            await sendTelegramMessage(chatId, QUOTA_LIMIT_MESSAGE.replace(/\*/g, ''), msgId);
+            return;
+        }
+        if (isTgVideo && tgDailyUsage.videos >= 1) {
+            await sendTelegramMessage(chatId, QUOTA_LIMIT_MESSAGE.replace(/\*/g, ''), msgId);
+            return;
+        }
     }
 
     const MAX_TG_BYTES = 20 * 1024 * 1024;
@@ -7757,6 +7725,9 @@ async function handleTelegramMessage(tgMsg) {
                         `✓ PENGOPTIMUMAN FOTO SELESAI\nResolusi: 2560px QHD+ | ${sharpNote} | ${sizeKB} KB (JPEG Q=${usedQ})\n\nSimpan gambar di atas ke Galeri dan muat naik terus ke WhatsApp Status tanpa menambah teks/sticker.`,
                         msgId
                     );
+                    if (!isTgPaidOrAdmin && tgKey) {
+                        incrementDailyFreeUsage(tgKey, 'photo');
+                    }
                 } catch (err) {
                     await sendTelegramMessage(chatId, `Ralat pemprosesan foto: ${err.message}`, msgId);
                 } finally {
@@ -7882,6 +7853,9 @@ async function handleTelegramMessage(tgMsg) {
                                 `${waPreCompNotice}${shortFallbackNote}✅ Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!\n\n1. Simpan video di atas ke Galeri.\n2. Muat naik terus ke WhatsApp Status tanpa menambah teks, sticker, atau lagu dalam editor WhatsApp (atau hidupkan butang HD jika hantar ke chat).${longVideoSplitTip}`,
                                 msgId
                             );
+                        }
+                        if (!isTgPaidOrAdmin && tgKey) {
+                            incrementDailyFreeUsage(tgKey, 'video');
                         }
                     }
                 } catch (err) {
