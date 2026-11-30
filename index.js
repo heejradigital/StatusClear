@@ -446,7 +446,9 @@ Anda mendapat akses percuma harian: *1 video & 1 photo* setiap hari untuk mencub
 
 Ingin akses *unlimited usage* (video & photo tanpa had)? Langgan pakej penuh hanya *RM11.99 / 30 hari*.
 
-Reply *subs* untuk melanggan sekarang.`;
+Ada *referral code* kawan? Hantar sahaja kod tersebut di sini untuk pengesahan & terus dapatkan pautan bayaran.
+
+Atau reply *subs* untuk melanggan sekarang.`;
 
 const QUOTA_LIMIT_MESSAGE =
 `Quota percuma anda untuk hari ini telah mencapai had (*1 video & 1 photo*). Anda tidak dapat memproses fail ini buat sementara waktu.
@@ -2681,6 +2683,7 @@ async function processCompletedPayment({ paymentId, referenceNumber, customerNam
                 status: 'ACTIVE',
                 createdAt: now,
                 registeredAt: new Date().toISOString(),
+                subscribedAt: new Date().toISOString(),
                 subscribedMonths: addedMonths,
                 waExpiredAt: (planCode === 'WA' || planCode === 'COMBO') ? (now + addMs) : null,
                 ttExpiredAt: (planCode === 'TT' || planCode === 'UPGRADE_TT' || planCode === 'COMBO') ? (now + addMs) : null,
@@ -2708,6 +2711,7 @@ async function processCompletedPayment({ paymentId, referenceNumber, customerNam
                 targetUser.name = formatTitleCaseName(customerName, targetKey);
             }
             targetUser.registeredAt = targetUser.registeredAt || new Date().toISOString();
+            targetUser.subscribedAt = new Date().toISOString();
             if (planCode !== 'UPGRADE_TT') {
                 targetUser.subscribedMonths = (targetUser.subscribedMonths || 0) + addedMonths;
             }
@@ -4792,6 +4796,7 @@ async function startBot() {
                         normalizeUserTiers(targetUser);
                         if (optName) targetUser.name = formatTitleCaseName(optName, targetPhone);
                         targetUser.registeredAt = targetUser.registeredAt || new Date().toISOString();
+            targetUser.subscribedAt = new Date().toISOString();
                         targetUser.subscribedMonths = (targetUser.subscribedMonths || 0) + addMonths;
                         if (grantTier === 'wa' || grantTier === 'combo') {
                             const waBase = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
@@ -5572,21 +5577,29 @@ async function startBot() {
                         phone: phone,
                         formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
                         planType: 'WA',
-                        planTitle: 'WhatsApp Status HD (30 Hari)',
+                        planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
                         days: 30,
                         platform: 'whatsapp',
                         appliedRefCode: matchedReferrer.refCode || ''
                     });
                     refCheckoutBlock =
-                        `*PAKEJ WHATSAPP STATUS HD — RM11.99 / 30 Hari*\n\n` +
-                        `👇 *Klik pautan CHIP In Asia di bawah untuk aktifkan akaun anda sekarang:*\n` +
-                        `${chipRes.checkout_url}`;
-                } catch {}
+                        `Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
+                        `${chipRes.checkout_url}\n\n` +
+                        `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`;
+                    try {
+                        await sock.sendMessage(remoteJid, {
+                            react: { text: '🔗', key: msg.key }
+                        });
+                    } catch {}
+                } catch (refPayErr) {
+                    console.error(`[CHIP ASIA Referral Checkout Error]:`, refPayErr.message);
+                    refCheckoutBlock = `Balas *subs* untuk menjana pautan bayaran *RM11.99 / 30 Hari*.`;
+                }
 
                 const confirmCaption =
-                    `✓ *KOD REFERRAL DISAHKAN*\n\n` +
-                    `Anda dijemput oleh *${matchedReferrer.name}* (${matchedReferrer.refCode}).\n\n` +
+                    `✓ *KOD REFERRAL BERJAYA DISAHKAN*\n\n` +
+                    `Tahniah! Kod referral *${matchedReferrer.refCode}* daripada *${matchedReferrer.name}* telah berjaya direkodkan.\n\n` +
                     `${refCheckoutBlock}`;
 
                 await sendHumanReply(sock, remoteJid, { text: confirmCaption }, { quoted: msg });
@@ -5650,9 +5663,9 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 5. ALIRAN START ONBOARDING & STATUS PENGGUNA
+            // 5. ALIRAN START ONBOARDING & BANTUAN / STATUS PENGGUNA
             // ---------------------------------------------------------
-            if (['start', '/start', 'mula', 'menu', 'bantuan', 'help'].includes(cmd) || upperText === 'START') {
+            if (['start', '/start', 'mula', 'menu'].includes(cmd) || upperText === 'START') {
                 if (user) {
                     user.jid = remoteJid;
                     if (altJid) user.altJid = altJid;
@@ -5678,7 +5691,7 @@ async function startBot() {
                             `Akaun *Clear Status* anda aktif sehingga *${waStr}* dengan akses *unlimited usage*.\n` +
                             `• Mod Semasa: *${currentModeLabel}*\n\n` +
                             `Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.\n` +
-                            `• Taip *MODE* untuk tukar antara *WA* (Video Penuh) atau *WASPLIT* (Auto-Potong 60s HD).`
+                            `• Taip *BANTUAN* untuk semak profil akaun & senarai referral anda.`
                     }, { quoted: msg });
                 } else {
                     if (user) saveUsers(users);
@@ -5695,38 +5708,79 @@ async function startBot() {
                 continue;
             }
 
-            if (['status', 'baki', 'langganan'].includes(cmd)) {
-                if (isActive) {
-                    const waDays = isSuperAdmin ? 9999 : (waActive ? Math.ceil((user.waExpiredAt - Date.now()) / (1000 * 60 * 60 * 24)) : 0);
-                    const waLine = isSuperAdmin ? 'Active (Super Admin Unlimited)' : (waActive ? `Active (${waDays} hari lagi, luput ${new Date(user.waExpiredAt).toLocaleDateString('ms-MY')})` : 'Tiada');
-                    const currentMode = isSuperAdmin ? (user.preferredMode || 'WA') : (user.preferredMode === 'WASPLIT' ? 'WASPLIT' : 'WA');
-                    const currentModeLabel = currentMode === 'TTHDR'
-                        ? 'TikTok 10-bit HDR10+ Glow (Superadmin)'
-                        : (currentMode === 'TT'
-                            ? 'TikTok Crystal 1080p SDR (Superadmin)'
-                            : (currentMode === 'WASPLIT' ? 'WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)' : 'WhatsApp Status HD (Video Penuh)'));
-
-                    await sendHumanReply(sock, remoteJid, {
-                        text:
-                            `✓ *STATUS KEAHLIAN ANDA*\n\n` +
-                            `• Nama: *${user.name}*\n` +
-                            `• Mod Pilihan: *${currentModeLabel}*\n` +
-                            `• WhatsApp Status HD: ${waLine}\n` +
-                            (isSuperAdmin ? `• TikTok HD (TT + TTHDR): Active (Super Admin Unlimited)\n` : '') +
-                            `• Kod Referral: *${user.refCode || '-'}*\n` +
-                            `• Kemajuan Ganjaran: ${user.paidReferrals || 0}/3 rakan melanggan\n\n` +
-                            (isSuperAdmin
-                                ? `Balas *MODE*, *WA*, *WASPLIT*, *TT*, atau *TTHDR* untuk menukar mod pemprosesan.`
-                                : `Balas *MODE*, *WA*, atau *WASPLIT* untuk tukar mod video, atau *BAYAR* untuk perbaharui langganan.`)
-                    }, { quoted: msg });
-                } else {
-                    await sendHumanReply(sock, remoteJid, {
-                        text:
-                            `STATUS: TIADA LANGGANAN ACTIVE\n\n` +
-                            `Akaun anda belum berdaftar sebagai ahli active ${BOT_NAME}.\n\n` +
-                            `Sila taip *START* untuk melihat senarai pakej dan memulakan langganan.`
-                    }, { quoted: msg });
+            if (['bantuan', '/bantuan', 'help', '/help', 'status', 'baki', 'langganan', 'akaun'].includes(cmd)) {
+                if (user && !user.refCode) {
+                    user.refCode = generateReferralCode(user.name || phone, users);
+                    saveUsers(users);
                 }
+
+                const fmtDateMY = (val) => {
+                    if (!val) return '-';
+                    const d = new Date(val);
+                    if (isNaN(d.getTime())) return '-';
+                    return d.toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                };
+
+                const displayName = user?.name || formatTitleCaseName(msg.pushName, phone) || phone;
+                const myRefCode = user?.refCode || '-';
+                const subsStartRaw = user?.subscribedAt || (isActive ? (user?.registeredAt || user?.createdAt) : null);
+                const subsStartStr = isSuperAdmin ? 'Super Admin' : (subsStartRaw ? fmtDateMY(subsStartRaw) : 'Belum Melanggan');
+                const expMs = user?.waExpiredAt || user?.expiredAt || null;
+                const subsEndStr = isSuperAdmin
+                    ? 'Tanpa Had (Super Admin)'
+                    : (waActive && expMs ? fmtDateMY(expMs) : 'Tiada Langganan Aktif');
+                const daysLeft = isSuperAdmin
+                    ? 'Tanpa Had'
+                    : (waActive && expMs ? `${Math.max(0, Math.ceil((expMs - Date.now()) / (1000 * 60 * 60 * 24)))} hari lagi` : '0 hari');
+
+                const dailyUsage = user ? ensureDailyFreeUsage(user) : { videos: 0, photos: 0 };
+                const statusLine = isSuperAdmin
+                    ? 'Aktif (Super Admin Unlimited)'
+                    : (waActive
+                        ? 'Aktif (Unlimited — RM11.99 / 30 Hari)'
+                        : `Akaun Percuma (Baki hari ini: ${Math.max(0, 1 - (dailyUsage.videos || 0))} Video, ${Math.max(0, 1 - (dailyUsage.photos || 0))} Photo)`);
+
+                // Cari semua rakan yang guna kod referral user ini
+                const seenRefPhones = new Set();
+                const referredFriends = [];
+                for (const uRec of Object.values(users)) {
+                    if (!uRec || !uRec.phone || uRec.phone === user?.phone || seenRefPhones.has(uRec.phone)) continue;
+                    const matchedByPhone = user?.phone && uRec.referredBy === user.phone;
+                    const matchedByCode = myRefCode !== '-' && uRec.referredByCode && uRec.referredByCode.toUpperCase() === myRefCode.toUpperCase();
+                    if (matchedByPhone || matchedByCode) {
+                        seenRefPhones.add(uRec.phone);
+                        const friendPaid = !!(uRec.referralCredited || hasWaAccess(uRec, false));
+                        referredFriends.push({
+                            name: uRec.name || uRec.phone,
+                            phone: uRec.phone,
+                            paid: friendPaid
+                        });
+                    }
+                }
+
+                const paidReferralsCount = user?.paidReferrals || 0;
+                const remainingForFree = Math.max(1, 3 - paidReferralsCount);
+                const friendsListText = referredFriends.length > 0
+                    ? referredFriends.map((f, idx) => `  ${idx + 1}. *${f.name}* (${f.phone}) — ${f.paid ? 'Sudah Melanggan ✓' : 'Belum Bayar'}`).join('\n')
+                    : '  _Belum ada rakan menggunakan kod anda lagi._';
+
+                await sendHumanReply(sock, remoteJid, {
+                    text:
+                        `📋 *MAKLUMAT AKAUN & BANTUAN CLEAR STATUS*\n\n` +
+                        `*Profil Anda:*\n` +
+                        `• Nama: *${displayName}*\n` +
+                        `• Status: *${statusLine}*\n` +
+                        `• Tarikh Mula Langganan: *${subsStartStr}*\n` +
+                        `• Tarikh Tamat Langganan: *${subsEndStr}*\n` +
+                        `• Baki Tempoh: *${daysLeft}*\n\n` +
+                        `*Program Referral (3 Rakan = 30 Hari Percuma):*\n` +
+                        `• Kod Referral Anda: *${myRefCode}*\n` +
+                        `• Kemajuan Ganjaran: *${paidReferralsCount}/3 rakan* (Lagi *${remainingForFree} orang* melanggan untuk dapat *30 hari percuma*!)\n` +
+                        `• Senarai Rakan Guna Kod Anda (${referredFriends.length}):\n${friendsListText}\n\n` +
+                        (waActive || isSuperAdmin
+                            ? `Hantar video atau gambar anda sebagai *Document* untuk terus diproses ke kualiti HD.`
+                            : `Reply *subs* untuk langgan *RM11.99 / 30 Hari* (unlimited), atau hantar kod referral kawan jika ada.`)
+                }, { quoted: msg });
                 continue;
             }
 
