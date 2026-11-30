@@ -1079,6 +1079,446 @@ async function downloadWhatsAppMediaWithTimeout(msg, destPath, sockRef, timeoutM
 
 const videoQueue = new RobustVideoQueue();
 
+// -------------------------------------------------------------
+// PER-USER FIFO MEDIA QUEUE & GLOBAL FFMPEG CONCURRENCY LOCK
+// -------------------------------------------------------------
+const userMediaQueues = new Map();
+const QUEUE_WAIT_REMINDER =
+    `⏳ *Semua fail anda telah dimasukkan ke dalam giliran.*\n\n` +
+    `Sila tunggu sebentar — bot akan proses dan hantar semua fail anda *satu per satu* mengikut turutan sehingga selesai (tidak perlu hantar semula).`;
+
+function getUserMediaQueue(userKey) {
+    if (!userMediaQueues.has(userKey)) {
+        userMediaQueues.set(userKey, {
+            pendingModeItems: [],
+            readyQueue: [],
+            isProcessing: false,
+            activeBatchMode: null,
+            queueWarned: false,
+            quotaWarned: false,
+            batchPromptSent: false
+        });
+    }
+    return userMediaQueues.get(userKey);
+}
+
+const globalFfmpegLock = {
+    busy: false,
+    waiters: [],
+    async acquire() {
+        if (!this.busy) {
+            this.busy = true;
+            return;
+        }
+        await new Promise(resolve => this.waiters.push(resolve));
+    },
+    release() {
+        if (this.waiters.length > 0) {
+            const next = this.waiters.shift();
+            next();
+        } else {
+            this.busy = false;
+        }
+    },
+    async run(fn, timeoutMs = 420000) {
+        await this.acquire();
+        let timer = null;
+        try {
+            return await Promise.race([
+                fn(),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => {
+                        reject(new Error('Tugasan pemprosesan melebihi had masa 7 minit dan dilepaskan secara automatik.'));
+                    }, timeoutMs);
+                    if (timer.unref) timer.unref();
+                })
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+            this.release();
+        }
+    }
+};
+
+async function processUserQueue(userKey) {
+    const userState = getUserMediaQueue(userKey);
+    if (userState.isProcessing) return;
+    userState.isProcessing = true;
+
+    try {
+        while (userState.readyQueue.length > 0) {
+            const job = userState.readyQueue.shift();
+            if (!job) continue;
+
+            const { msg, remoteJid, senderJid, mediaType, isSuperAdmin } = job;
+            const liveSock = currentSock || job.sock;
+
+            const freshUsers = loadUsers();
+            const latestUser = (job.userPhone && freshUsers[job.userPhone])
+                || freshUsers[userKey]
+                || Object.values(freshUsers).find(u => u && (u.phone === job.userPhone || u.jid === remoteJid || u.lid === userKey))
+                || null;
+            if (latestUser) normalizeUserTiers(latestUser);
+
+            const isJobSuperAdmin = isSuperAdmin || isSuperAdminSender(msg, senderJid, latestUser);
+            const isPaidOrAdmin = hasWaAccess(latestUser, isJobSuperAdmin) || hasTtAccess(latestUser, isJobSuperAdmin) || isJobSuperAdmin;
+
+            if (!isPaidOrAdmin && latestUser) {
+                const dailyUsage = ensureDailyFreeUsage(latestUser);
+                const overPhotoLimit = mediaType === 'photo' && dailyUsage.photos >= 1;
+                const overVideoLimit = mediaType === 'video' && dailyUsage.videos >= 1;
+                if (overPhotoLimit || overVideoLimit) {
+                    if (!userState.quotaWarned) {
+                        userState.quotaWarned = true;
+                        try {
+                            await sendHumanReply(liveSock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
+                        } catch {}
+                    }
+                    continue;
+                }
+            }
+
+            try {
+                await globalFfmpegLock.run(async () => {
+                    const activeSock = currentSock || job.sock;
+
+                    if (mediaType === 'photo') {
+                        const { isHeicJob, heicExt } = job;
+                        const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+                        const rawHeicPath = isHeicJob ? path.join(TEMP_DIR, `raw_${fileId}${heicExt}`) : null;
+                        const inputPath = path.join(TEMP_DIR, `input_${fileId}.jpg`);
+                        const outputPath = path.join(TEMP_DIR, `status_clear_photo_${fileId}.jpg`);
+
+                        try {
+                            try {
+                                await activeSock.sendMessage(remoteJid, {
+                                    react: { text: '⏳', key: msg.key }
+                                });
+                            } catch {}
+
+                            console.log(`\n[Pemprosesan Imej Bermula] Memuat turun foto${isHeicJob ? ` (${heicExt.toUpperCase()})` : ''} dari ${remoteJid}...`);
+                            await downloadWhatsAppMediaWithTimeout(msg, isHeicJob ? rawHeicPath : inputPath, activeSock, 90000);
+
+                            if (isHeicJob) {
+                                console.log(`[HEIC/HEIF Convert] Menyahkod ${path.basename(rawHeicPath)} ke JPEG (Q=0.98)...`);
+                                let heicBuffer = await fs.promises.readFile(rawHeicPath);
+                                let jpegBuffer = await heicConvert({
+                                    buffer: heicBuffer,
+                                    format: 'JPEG',
+                                    quality: 0.98
+                                });
+                                await fs.promises.writeFile(inputPath, jpegBuffer);
+                                heicBuffer = null;
+                                jpegBuffer = null;
+                                if (fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
+                            }
+
+                            console.log(`[FFmpeg Imej] Meningkatkan foto ke 2560px QHD+ dengan penapis Lanczos & CAS...`);
+                            const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
+
+                            const sizeKB = (sizeBytes / 1024).toFixed(1);
+                            const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
+
+                            const sendSock = currentSock || activeSock;
+                            const imgSent = await safeSendMessage(sendSock, remoteJid, {
+                                image: { stream: fs.createReadStream(outputPath) }
+                            }, { quoted: msg });
+                            if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
+                                storeCachedMessage(imgSent.key.id, imgSent.message);
+                            }
+
+                            await sendCachedMessage(sendSock, remoteJid, {
+                                text:
+                                    `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
+                                    `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
+                                    `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
+                                    `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
+                                    `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
+                            });
+
+                            try {
+                                await sendSock.sendMessage(remoteJid, {
+                                    react: { text: '✅', key: msg.key }
+                                });
+                            } catch {}
+
+                            if (!isPaidOrAdmin && latestUser?.phone) {
+                                incrementDailyFreeUsage(latestUser.phone, 'photo');
+                            }
+
+                            if (latestUser && latestUser.status === 'ACTIVE' && (!latestUser.refSentToExisting || !latestUser.refCode)) {
+                                const refUsers = loadUsers();
+                                const refUser = refUsers[latestUser.phone] || Object.values(refUsers).find(u => u && u.phone === latestUser.phone);
+                                if (refUser && (!refUser.refSentToExisting || !refUser.refCode)) {
+                                    if (!refUser.refCode) refUser.refCode = generateReferralCode(refUser.name, refUsers);
+                                    refUser.refSentToExisting = true;
+                                    saveUsers(refUsers);
+
+                                    await sendHumanReply(sendSock, remoteJid, {
+                                        text:
+                                            `✓ *KOD REFERRAL PERIBADI ANDA: ${refUser.refCode}*\n\n` +
+                                            `Sebagai ahli active ${BOT_NAME}, ajak 3 rakan anda melanggan menggunakan kod *${refUser.refCode}* untuk menerima 1 bulan (30 hari) langganan tambahan secara percuma.`
+                                    });
+                                }
+                            }
+
+                            console.log(`[Selesai] Foto HD (${sizeKB} KB) berjaya dihantar ke ${remoteJid}.`);
+                        } finally {
+                            if (rawHeicPath && fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
+                            if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
+                            if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+                            if (global.gc) {
+                                try {
+                                    global.gc();
+                                    const mem = process.memoryUsage();
+                                    console.log(`[GC Imej Selesai] RAM aktif: ${(mem.rss / 1024 / 1024).toFixed(1)} MB`);
+                                } catch {}
+                            }
+                        }
+                    } else if (mediaType === 'video') {
+                        const { sizeMB, videoInputExt } = job;
+                        const targetMode = (job.mode === 'TTHDR' || job.mode === 'TT' || job.mode === 'WASPLIT') ? job.mode : 'WA';
+                        const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+                        const inputPath = path.join(TEMP_DIR, `input_${fileId}${videoInputExt}`);
+                        let outputPath = path.join(TEMP_DIR, `status_clear_60fps_${fileId}.mp4`);
+                        const generatedParts = [];
+
+                        try {
+                            try {
+                                await activeSock.sendMessage(remoteJid, {
+                                    react: { text: '⏳', key: msg.key }
+                                });
+                            } catch {}
+
+                            console.log(`\n[Pemprosesan Video ${targetMode} Bermula] Memuat turun video (${sizeMB} MB, format ${videoInputExt}) dari ${remoteJid}...`);
+
+                            await downloadWhatsAppMediaWithTimeout(msg, inputPath, activeSock, 90000);
+
+                            const probeInfo = await probeVideo(inputPath, ffprobePath);
+                            const { duration: durationSec, fps: sourceFps, isHDR, colorTransfer, isPreCompressed, isWaPreCompressed } = probeInfo;
+                            const { targetFps, targetBitrate } = getTikTokEncodeSpec(sourceFps);
+                            const sendSock = currentSock || activeSock;
+
+                            if (targetMode === 'TTHDR') {
+                                const hdrFileName = `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`;
+                                outputPath = path.join(TEMP_DIR, hdrFileName);
+                                console.log(`[FFmpeg TikTok HDR10+] 1080p${targetFps} 10-bit HEVC hvc1 ${targetBitrate} VBV (+faststart, aresample) | sao=0 | Transfer: ${colorTransfer || 'sdr->smpte2084'} | PreCompressed: ${isPreCompressed} | Durasi: ${durationSec.toFixed(1)}s`);
+                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
+
+                                const hdrSent = await safeSendMessage(sendSock, remoteJid, {
+                                    document: { stream: fs.createReadStream(outputPath) },
+                                    mimetype: 'video/mp4',
+                                    fileName: hdrFileName
+                                }, { quoted: msg });
+                                if (hdrSent && hdrSent.key && hdrSent.key.id && hdrSent.message) {
+                                    storeCachedMessage(hdrSent.key.id, hdrSent.message);
+                                }
+
+                                const preCompNotice = isPreCompressed
+                                    ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
+                                    : '';
+
+                                await sendCachedMessage(sendSock, remoteJid, {
+                                    text:
+                                        `${preCompNotice}` +
+                                        `✅ *Video TikTok 1080p ${targetFps}fps 10-bit HDR10+ Glow (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
+                                        `Panduan muat naik supaya semua penonton menerima stream *1080p${targetFps} + HDR10+ Glow* penuh:\n` +
+                                        `1. Simpan dokumen di atas ke *Files / Galeri* (siap \`+faststart\` lancar tanpa sangkut & audio selari 100%).\n` +
+                                        `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
+                                        `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} / HDR10+ selesai disebarkan ke semua akaun penonton.`
+                                });
+
+                                try {
+                                    await sendSock.sendMessage(remoteJid, {
+                                        react: { text: '✅', key: msg.key }
+                                    });
+                                } catch {}
+                            } else if (targetMode === 'TT') {
+                                const ttFileName = `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`;
+                                outputPath = path.join(TEMP_DIR, ttFileName);
+                                console.log(`[FFmpeg TikTok Crystal] 1080p${targetFps} ${targetBitrate} VBV (+faststart, aresample) | bf=2 | CAS 0.14 | PreCompressed: ${isPreCompressed} | HDR: ${isHDR} | Durasi: ${durationSec.toFixed(1)}s`);
+                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
+
+                                const ttSent = await safeSendMessage(sendSock, remoteJid, {
+                                    document: { stream: fs.createReadStream(outputPath) },
+                                    mimetype: 'video/mp4',
+                                    fileName: ttFileName
+                                }, { quoted: msg });
+                                if (ttSent && ttSent.key && ttSent.key.id && ttSent.message) {
+                                    storeCachedMessage(ttSent.key.id, ttSent.message);
+                                }
+
+                                const preCompNotice = isPreCompressed
+                                    ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
+                                    : '';
+
+                                await sendCachedMessage(sendSock, remoteJid, {
+                                    text:
+                                        `${preCompNotice}` +
+                                        `✅ *Video TikTok Crystal 1080p ${targetFps}fps (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
+                                        `Panduan muat naik supaya semua penonton menerima stream *1080p${targetFps}* tajam tanpa pecah:\n` +
+                                        `1. Simpan dokumen di atas ke *Files / Galeri* (siap \`+faststart\` lancar tanpa sangkut & audio selari 100%).\n` +
+                                        `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
+                                        `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} selesai disebarkan ke semua akaun penonton.`
+                                });
+
+                                try {
+                                    await sendSock.sendMessage(remoteJid, {
+                                        react: { text: '✅', key: msg.key }
+                                    });
+                                } catch {}
+                            } else {
+                                if (targetMode === 'WASPLIT' && durationSec > 360) {
+                                    await sendHumanReply(sendSock, remoteJid, {
+                                        text: `⚠️ Video melebihi 6 minit. Sila hantar video bawah 6 minit untuk mod WASPLIT.`
+                                    }, { quoted: msg });
+                                    return;
+                                }
+
+                                const waPreCompNotice = isWaPreCompressed
+                                    ? `⚠️ *Nota Penting:* Video yang anda hantar tadi telah dimampatkan sebelum sampai ke bot. Untuk ketajaman maksimum tanpa pecah, sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal ke bot.\n\n`
+                                    : '';
+
+                                const waSpec = getWaBaseSpec(probeInfo);
+                                const { is4K, resLabel, targetFps: waFps, splitSegmentSec } = waSpec;
+
+                                if (targetMode === 'WASPLIT' && durationSec > splitSegmentSec + 1) {
+                                    cleanupStaleTempMedia(15 * 60 * 1000);
+                                    const totalParts = Math.ceil(durationSec / splitSegmentSec);
+
+                                    console.log(`[FFmpeg WASPLIT ${resLabel}] ${resLabel} ${waFps}fps CRF=${waSpec.crfVal} maxrate=${waSpec.maxRate} | ${totalParts} bahagian x ${splitSegmentSec}s | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
+
+                                    for (let partIndex = 0; partIndex < totalParts; partIndex++) {
+                                        const startSec = (partIndex * splitSegmentSec).toFixed(3);
+                                        const clipDur = Math.min(splitSegmentSec, Math.max(0.5, durationSec - partIndex * splitSegmentSec)).toFixed(3);
+                                        const partFileName = `WA_Status_Part${partIndex + 1}of${totalParts}_${resLabel}_${waFps}fps_${Date.now()}.mp4`;
+                                        const partPath = path.join(TEMP_DIR, partFileName);
+                                        generatedParts.push(partPath);
+
+                                        try {
+                                            await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
+
+                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                                video: { stream: fs.createReadStream(partPath) },
+                                                mimetype: 'video/mp4',
+                                                hd: true
+                                            }, { quoted: msg });
+                                            if (partSent && partSent.key && partSent.key.id && partSent.message) {
+                                                storeCachedMessage(partSent.key.id, partSent.message);
+                                            }
+                                        } finally {
+                                            if (fs.existsSync(partPath)) { try { fs.unlinkSync(partPath); } catch {} }
+                                        }
+                                    }
+
+                                    incrementStat('videosProcessed');
+
+                                    await sendCachedMessage(currentSock || sendSock, remoteJid, {
+                                        text:
+                                            `${waPreCompNotice}` +
+                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`
+                                    });
+                                } else {
+                                    const isShortSplitFallback = (targetMode === 'WASPLIT');
+                                    const waFileName = `WA_Status_${resLabel}_${waFps}fps_${Date.now()}.mp4`;
+                                    outputPath = path.join(TEMP_DIR, waFileName);
+
+                                    const { crfVal, maxRate, audioCopied } = await transcodeWaStatusVideo(inputPath, outputPath, ffmpegPath, probeInfo);
+                                    console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
+
+                                    const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                        video: { stream: fs.createReadStream(outputPath) },
+                                        mimetype: 'video/mp4',
+                                        hd: true
+                                    }, { quoted: msg });
+                                    if (waSent && waSent.key && waSent.key.id && waSent.message) {
+                                        storeCachedMessage(waSent.key.id, waSent.message);
+                                    }
+
+                                    const shortFallbackNote = isShortSplitFallback
+                                        ? `ℹ️ Video anda sudah muat dalam 1 klip penuh (${durationSec.toFixed(1)}s), jadi ia diproses terus sebagai 1 video ${resLabel} HD tanpa perlu dipotong.\n\n`
+                                        : '';
+                                    const longVideoSplitTip = (is4K && durationSec > 32) || durationSec > 65
+                                        ? `\n• _Tip: Untuk kualiti maksimum pada video panjang (${Math.round(durationSec)}s), taip *WASPLIT* supaya dipotong automatik (${splitSegmentSec}s setiap bahagian)._`
+                                        : `\n• _Video panjang? Taip *WASPLIT* untuk potong automatik ${resLabel} HD._`;
+
+                                    await sendCachedMessage(currentSock || sendSock, remoteJid, {
+                                        text:
+                                            `${waPreCompNotice}${shortFallbackNote}` +
+                                            `✅ *Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!*\n\n` +
+                                            `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n` +
+                                            `2. *Jangan* tambah teks, sticker, atau lagu dalam editor WhatsApp supaya kualiti ${resLabel} kekal tajam tanpa mampatan semula.${longVideoSplitTip}`
+                                    });
+                                }
+
+                                try {
+                                    await (currentSock || sendSock).sendMessage(remoteJid, {
+                                        react: { text: '✅', key: msg.key }
+                                    });
+                                } catch {}
+
+                                if (!isPaidOrAdmin && latestUser?.phone) {
+                                    incrementDailyFreeUsage(latestUser.phone, 'video');
+                                }
+                            }
+
+                            if (latestUser && latestUser.status === 'ACTIVE' && (!latestUser.refSentToExisting || !latestUser.refCode)) {
+                                const refUsers = loadUsers();
+                                const refUser = refUsers[latestUser.phone] || Object.values(refUsers).find(u => u && u.phone === latestUser.phone);
+                                if (refUser && (!refUser.refSentToExisting || !refUser.refCode)) {
+                                    if (!refUser.refCode) refUser.refCode = generateReferralCode(refUser.name, refUsers);
+                                    refUser.refSentToExisting = true;
+                                    saveUsers(refUsers);
+
+                                    await sendHumanReply(currentSock || sendSock, remoteJid, {
+                                        text:
+                                            `✓ *KOD REFERRAL PERIBADI ANDA: ${refUser.refCode}*\n\n` +
+                                            `Sebagai ahli active ${BOT_NAME}, ajak 3 rakan anda melanggan menggunakan kod *${refUser.refCode}* untuk menerima 1 bulan (30 hari) langganan tambahan secara percuma.`
+                                    });
+                                }
+                            }
+
+                            console.log(`[Selesai] Video ${targetMode} berjaya dihantar ke ${remoteJid}.`);
+                        } finally {
+                            for (const p of generatedParts) {
+                                if (p && fs.existsSync(p)) { try { fs.unlinkSync(p); } catch {} }
+                            }
+                            if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
+                            if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+                            if (global.gc) {
+                                try {
+                                    global.gc();
+                                    const mem = process.memoryUsage();
+                                    console.log(`[GC Video Selesai] RAM aktif: ${(mem.rss / 1024 / 1024).toFixed(1)} MB`);
+                                } catch {}
+                            }
+                        }
+                    }
+                });
+            } catch (jobErr) {
+                console.error(`[Ralat Pemprosesan ${mediaType === 'photo' ? 'Imej' : 'Video'}]`, jobErr);
+                try {
+                    await sendHumanReply(currentSock || job.sock, remoteJid, {
+                        text: mediaType === 'photo'
+                            ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
+                            : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`
+                    }, { quoted: msg });
+                } catch {}
+            }
+
+            if (userState.readyQueue.length > 0) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+            }
+        }
+    } finally {
+        userState.isProcessing = false;
+        userState.activeBatchMode = null;
+        userState.queueWarned = false;
+        userState.quotaWarned = false;
+        userState.batchPromptSent = false;
+    }
+}
+
 function parseProbeFrameRate(rateStr) {
     if (!rateStr || typeof rateStr !== 'string') return 0;
     const parts = rateStr.split('/');
@@ -6211,12 +6651,30 @@ async function startBot() {
             // ---------------------------------------------------------
             // 1B. TUKAR MOD PEMPROSESAN (WA / WASPLIT) & PAUTAN SILANG PLATFORM (/link)
             // ---------------------------------------------------------
+            const userQueueKey = phone || normalizeIdentifier(remoteJid) || remoteJid;
+            const userQueueState = getUserMediaQueue(userQueueKey);
+            const hasPendingBatchVideos = userQueueState.pendingModeItems.length > 0;
             const cleanText = textContent.trim();
             const cleanModeNum = cleanText.replace(/\.$/, '');
-            const isModeReply = !!(user && (user.awaitingModeChoice || user.pendingVideoMode) && ['1', '2', '3', '4'].includes(cleanModeNum));
+            const isModeReply = !!((hasPendingBatchVideos || (user && (user.awaitingModeChoice || user.pendingVideoMode))) && ['1', '2', '3', '4'].includes(cleanModeNum));
             const modeChoiceTarget = isModeReply
                 ? (cleanModeNum === '1' ? 'WA' : (cleanModeNum === '2' ? 'WASPLIT' : (cleanModeNum === '3' ? 'TT' : 'TTHDR')))
                 : null;
+
+            const startPendingBatchWithMode = (chosenMode) => {
+                if (userQueueState.pendingModeItems.length === 0) return false;
+                userQueueState.activeBatchMode = chosenMode;
+                userQueueState.batchPromptSent = false;
+                while (userQueueState.pendingModeItems.length > 0) {
+                    const pendingItem = userQueueState.pendingModeItems.shift();
+                    if (pendingItem) {
+                        pendingItem.mode = chosenMode;
+                        userQueueState.readyQueue.push(pendingItem);
+                    }
+                }
+                processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Error]:', err));
+                return true;
+            };
 
             if (['mode', '/mode', 'mod', '/mod'].includes(cmd)) {
                 user.awaitingModeChoice = true;
@@ -6279,6 +6737,10 @@ async function startBot() {
                 if (altJid) user.altJid = altJid;
                 saveUsers(users);
 
+                if (startPendingBatchWithMode('TTHDR')) {
+                    continue;
+                }
+
                 await sendHumanReply(sock, remoteJid, {
                     text:
                         `✓ *MOD TIKTOK 10-BIT HDR10+ GLOW AKTIF (SUPERADMIN)*\n\n` +
@@ -6308,6 +6770,10 @@ async function startBot() {
                 if (altJid) user.altJid = altJid;
                 saveUsers(users);
 
+                if (startPendingBatchWithMode('TT')) {
+                    continue;
+                }
+
                 await sendHumanReply(sock, remoteJid, {
                     text:
                         `✓ *MOD TIKTOK CRYSTAL 1080P (SDR) AKTIF (SUPERADMIN)*\n\n` +
@@ -6325,6 +6791,10 @@ async function startBot() {
                 if (altJid) user.altJid = altJid;
                 saveUsers(users);
 
+                if (startPendingBatchWithMode('WASPLIT')) {
+                    continue;
+                }
+
                 if (waActive) {
                     const waExp = isSuperAdmin ? 'Tanpa Had (Super Admin)' : new Date(user.waExpiredAt).toLocaleDateString('ms-MY');
                     await sendHumanReply(sock, remoteJid, {
@@ -6338,7 +6808,7 @@ async function startBot() {
                     await sendHumanReply(sock, remoteJid, {
                         text:
                             `Mod pilihan anda ditetapkan ke *WhatsApp Status Auto-Potong 60s HD (WASPLIT)*, namun anda belum mempunyai langganan active.\n\n` +
-                            `Balas *1* untuk langgan *WhatsApp Status HD (RM11.99 / 30 Hari)*.`
+                            `Balas *subs* untuk langgan *WhatsApp Status HD (RM11.99 / 30 Hari)*.`
                     }, { quoted: msg });
                 }
                 continue;
@@ -6350,6 +6820,10 @@ async function startBot() {
                 user.jid = remoteJid;
                 if (altJid) user.altJid = altJid;
                 saveUsers(users);
+
+                if (startPendingBatchWithMode('WA')) {
+                    continue;
+                }
 
                 if (waActive) {
                     const waExp = isSuperAdmin ? 'Tanpa Had (Super Admin)' : new Date(user.waExpiredAt).toLocaleDateString('ms-MY');
@@ -6364,7 +6838,7 @@ async function startBot() {
                     await sendHumanReply(sock, remoteJid, {
                         text:
                             `Mod pilihan anda ditetapkan ke *WhatsApp Status HD (Video Penuh)*, namun anda belum mempunyai langganan active.\n\n` +
-                            `Balas *1* atau *Start* untuk dapatkan pautan bayaran *WhatsApp Status HD (RM11.99 / 30 Hari)*.`
+                            `Balas *subs* untuk dapatkan pautan bayaran *WhatsApp Status HD (RM11.99 / 30 Hari)*.`
                     }, { quoted: msg });
                 }
                 continue;
@@ -6741,16 +7215,17 @@ async function startBot() {
             }
 
             const mediaCaptionUpper = (docMsg?.caption || inner.imageMessage?.caption || textContent || '').trim().toUpperCase();
-            let effectiveMode = user?.preferredMode || 'WA';
+            let explicitCaptionMode = null;
             if (/\b(WASPLIT|SPLIT)\b/.test(mediaCaptionUpper)) {
-                effectiveMode = 'WASPLIT';
+                explicitCaptionMode = 'WASPLIT';
             } else if (/\b(TTHDR|HDR10|HDR)\b/.test(mediaCaptionUpper)) {
-                effectiveMode = 'TTHDR';
+                explicitCaptionMode = 'TTHDR';
             } else if (/\b(TT|TIKTOK)\b/.test(mediaCaptionUpper)) {
-                effectiveMode = 'TT';
+                explicitCaptionMode = 'TT';
             } else if (/\b(WA|WHATSAPP)\b/.test(mediaCaptionUpper)) {
-                effectiveMode = 'WA';
+                explicitCaptionMode = 'WA';
             }
+            let effectiveMode = explicitCaptionMode || user?.preferredMode || 'WA';
 
             if (effectiveMode === 'TT' || effectiveMode === 'TTHDR') {
                 if (!isSuperAdminSender(msg, senderJid, user)) {
@@ -6766,20 +7241,6 @@ async function startBot() {
             }
 
             const isPaidOrAdmin = isActive || isSuperAdminSender(msg, senderJid, user);
-            const isPhotoMedia = isDirectImage || isDocImage;
-            const isVideoMedia = isDocVideo;
-
-            if (!isPaidOrAdmin && user) {
-                const dailyUsage = ensureDailyFreeUsage(user);
-                if (isPhotoMedia && dailyUsage.photos >= 1) {
-                    await sendHumanReply(sock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
-                    continue;
-                }
-                if (isVideoMedia && dailyUsage.videos >= 1) {
-                    await sendHumanReply(sock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
-                    continue;
-                }
-            }
 
             // ---------------------------------------------------------
             // 7. CABANG A: PEMPROSESAN FOTO / IMEJ (Resolusi 2560px HD)
@@ -6787,125 +7248,31 @@ async function startBot() {
             if (isDirectImage || isDocImage) {
                 const isHeicJob = isHeicDoc;
                 const heicExt = docExt === '.heif' ? '.heif' : '.heic';
-                const enqueueResult = videoQueue.enqueue({
-                    userId: remoteJid,
-                    priority: isSuperAdmin,
-                    run: async () => {
-                        const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-                        const rawHeicPath = isHeicJob ? path.join(TEMP_DIR, `raw_${fileId}${heicExt}`) : null;
-                        const inputPath = path.join(TEMP_DIR, `input_${fileId}.jpg`);
-                        const outputPath = path.join(TEMP_DIR, `status_clear_photo_${fileId}.jpg`);
 
-                        try {
-                            const liveSock = currentSock || sock;
-                            try {
-                                await liveSock.sendMessage(remoteJid, {
-                                    react: { text: '⏳', key: msg.key }
-                                });
-                            } catch {}
-
-                            console.log(`\n[Pemprosesan Imej Bermula] Memuat turun foto${isHeicJob ? ` (${heicExt.toUpperCase()})` : ''} dari ${remoteJid}...`);
-                            await downloadWhatsAppMediaWithTimeout(msg, isHeicJob ? rawHeicPath : inputPath, liveSock, 90000);
-
-                            if (isHeicJob) {
-                                console.log(`[HEIC/HEIF Convert] Menyahkod ${path.basename(rawHeicPath)} ke JPEG (Q=0.98)...`);
-                                let heicBuffer = await fs.promises.readFile(rawHeicPath);
-                                let jpegBuffer = await heicConvert({
-                                    buffer: heicBuffer,
-                                    format: 'JPEG',
-                                    quality: 0.98
-                                });
-                                await fs.promises.writeFile(inputPath, jpegBuffer);
-                                heicBuffer = null;
-                                jpegBuffer = null;
-                                if (fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
-                            }
-
-                            console.log(`[FFmpeg Imej] Meningkatkan foto ke 2560px QHD+ dengan penapis Lanczos & CAS...`);
-                            const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
-
-                            const sizeKB = (sizeBytes / 1024).toFixed(1);
-                            const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
-
-                            const imgSent = await safeSendMessage(currentSock || sock, remoteJid, {
-                                image: { stream: fs.createReadStream(outputPath) }
-                            }, { quoted: msg });
-                            if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
-                                storeCachedMessage(imgSent.key.id, imgSent.message);
-                            }
-
-                            await sendCachedMessage(currentSock || sock, remoteJid, {
-                                text:
-                                    `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
-                                    `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
-                                    `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
-                                    `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
-                                    `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
-                            });
-
-                            try {
-                                await (currentSock || sock).sendMessage(remoteJid, {
-                                    react: { text: '✅', key: msg.key }
-                                });
-                            } catch {}
-
-                            if (!isPaidOrAdmin && user?.phone) {
-                                incrementDailyFreeUsage(user.phone, 'photo');
-                            }
-
-                            if (user && user.status === 'ACTIVE' && (!user.refSentToExisting || !user.refCode)) {
-                                if (!user.refCode) user.refCode = generateReferralCode(user.name, users);
-                                user.refSentToExisting = true;
-                                saveUsers(users);
-
-                                await sendHumanReply(sock, remoteJid, {
-                                    text:
-                                        `✓ *KOD REFERRAL PERIBADI ANDA: ${user.refCode}*\n\n` +
-                                        `Sebagai ahli active ${BOT_NAME}, ajak 3 rakan anda melanggan menggunakan kod *${user.refCode}* untuk menerima 1 bulan (30 hari) langganan tambahan secara percuma.`
-                                });
-                            }
-
-                            console.log(`[Selesai] Foto HD (${sizeKB} KB) berjaya dihantar ke ${remoteJid}.`);
-
-                        } catch (err) {
-                            console.error('[Ralat Pemprosesan Imej]', err);
-                            try {
-                                await sendHumanReply(sock, remoteJid, {
-                                    text: `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${err.message})`
-                                }, { quoted: msg });
-                            } catch {}
-                        } finally {
-                            if (rawHeicPath && fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
-                            if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
-                            if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
-                            if (global.gc) {
-                                try {
-                                    global.gc();
-                                    const mem = process.memoryUsage();
-                                    console.log(`[GC Imej Selesai] RAM aktif: ${(mem.rss / 1024 / 1024).toFixed(1)} MB`);
-                                } catch {}
-                            }
-                        }
-                    }
+                userQueueState.readyQueue.push({
+                    msg,
+                    remoteJid,
+                    senderJid,
+                    userKey: userQueueKey,
+                    userPhone: user?.phone || phone || null,
+                    mediaType: 'photo',
+                    mode: 'PHOTO',
+                    isSuperAdmin,
+                    isHeicJob,
+                    heicExt,
+                    sock,
+                    queuedAt: Date.now()
                 });
 
-                if (!enqueueResult.success) {
-                    if (enqueueResult.reason === 'full') {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `MAKLUMAN: Kapasiti giliran pemprosesan sedang penuh (${MAX_QUEUE_SIZE}/${MAX_QUEUE_SIZE} media). Sila tunggu beberapa minit sebelum menghantar semula.`
-                        }, { quoted: msg });
-                    } else if (enqueueResult.reason === 'duplicate') {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `PERINGATAN: Anda sudah mempunyai satu media yang sedang diproses dalam giliran. Sila tunggu media semasa selesai sebelum menghantar media baharu.`
-                        }, { quoted: msg });
-                    }
-                } else {
-                    if (enqueueResult.position > 1) {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `Foto diterima. Anda berada di giliran ke-${enqueueResult.position}. Sistem akan memproses foto anda sebaik sahaja giliran tiba.`
-                        }, { quoted: msg });
-                    }
+                const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
+                if ((userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {
+                    userQueueState.queueWarned = true;
+                    try {
+                        await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
+                    } catch {}
                 }
+
+                processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Photo Error]:', err));
                 continue;
             }
 
@@ -6916,249 +7283,70 @@ async function startBot() {
                 const fileLength = Number(docMsg.fileLength || 0);
                 const sizeMB = (fileLength / (1024 * 1024)).toFixed(1);
                 const videoInputExt = VIDEO_EXTS.has(docExt) ? docExt : (MIME_TO_VIDEO_EXT[docMime] || '.mp4');
-                const targetMode = (effectiveMode === 'TTHDR' || effectiveMode === 'TT' || effectiveMode === 'WASPLIT') ? effectiveMode : 'WA';
+                const dailyUsageNow = (!isPaidOrAdmin && user) ? ensureDailyFreeUsage(user) : null;
+                const alreadyOverVideoQuota = !!(dailyUsageNow && dailyUsageNow.videos >= 1);
 
-                const enqueueResult = videoQueue.enqueue({
-                    userId: remoteJid,
-                    priority: isSuperAdmin,
-                    run: async () => {
-                        const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-                        const inputPath = path.join(TEMP_DIR, `input_${fileId}${videoInputExt}`);
-                        let outputPath = path.join(TEMP_DIR, `status_clear_60fps_${fileId}.mp4`);
-                        const generatedParts = [];
+                const videoJob = {
+                    msg,
+                    remoteJid,
+                    senderJid,
+                    userKey: userQueueKey,
+                    userPhone: user?.phone || phone || null,
+                    mediaType: 'video',
+                    mode: null,
+                    isSuperAdmin,
+                    sizeMB,
+                    videoInputExt,
+                    sock,
+                    queuedAt: Date.now()
+                };
 
+                if (userQueueState.isProcessing || userQueueState.readyQueue.length > 0 || explicitCaptionMode || alreadyOverVideoQuota) {
+                    const resolvedMode = explicitCaptionMode || userQueueState.activeBatchMode || user?.preferredMode || 'WA';
+                    videoJob.mode = (resolvedMode === 'TTHDR' || resolvedMode === 'TT' || resolvedMode === 'WASPLIT') ? resolvedMode : 'WA';
+                    userQueueState.readyQueue.push(videoJob);
+
+                    const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
+                    if (!alreadyOverVideoQuota && (userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {
+                        userQueueState.queueWarned = true;
                         try {
-                            const liveSock = currentSock || sock;
-                            try {
-                                await liveSock.sendMessage(remoteJid, {
-                                    react: { text: '⏳', key: msg.key }
-                                });
-                            } catch {}
+                            await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
+                        } catch {}
+                    }
 
-                            console.log(`\n[Pemprosesan Video ${targetMode} Bermula] Memuat turun video (${sizeMB} MB, format ${videoInputExt}) dari ${remoteJid}...`);
+                    processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Video Error]:', err));
+                } else {
+                    userQueueState.pendingModeItems.push(videoJob);
 
-                            await downloadWhatsAppMediaWithTimeout(msg, inputPath, liveSock, 90000);
-
-                            const probeInfo = await probeVideo(inputPath, ffprobePath);
-                            const { duration: durationSec, fps: sourceFps, isHDR, colorTransfer, isPreCompressed, isWaPreCompressed } = probeInfo;
-                            const { targetFps, targetBitrate } = getTikTokEncodeSpec(sourceFps);
-
-                            if (targetMode === 'TTHDR') {
-                                const hdrFileName = `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`;
-                                outputPath = path.join(TEMP_DIR, hdrFileName);
-                                console.log(`[FFmpeg TikTok HDR10+] 1080p${targetFps} 10-bit HEVC hvc1 ${targetBitrate} VBV (+faststart, aresample) | sao=0 | Transfer: ${colorTransfer || 'sdr->smpte2084'} | PreCompressed: ${isPreCompressed} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
-
-                                const hdrSent = await safeSendMessage(sock, remoteJid, {
-                                    document: { stream: fs.createReadStream(outputPath) },
-                                    mimetype: 'video/mp4',
-                                    fileName: hdrFileName
-                                }, { quoted: msg });
-                                if (hdrSent && hdrSent.key && hdrSent.key.id && hdrSent.message) {
-                                    storeCachedMessage(hdrSent.key.id, hdrSent.message);
-                                }
-
-                                const preCompNotice = isPreCompressed
-                                    ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
-                                    : '';
-
-                                await sendCachedMessage(sock, remoteJid, {
-                                    text:
-                                        `${preCompNotice}` +
-                                        `✅ *Video TikTok 1080p ${targetFps}fps 10-bit HDR10+ Glow (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
-                                        `Panduan muat naik supaya semua penonton menerima stream *1080p${targetFps} + HDR10+ Glow* penuh:\n` +
-                                        `1. Simpan dokumen di atas ke *Files / Galeri* (siap \`+faststart\` lancar tanpa sangkut & audio selari 100%).\n` +
-                                        `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
-                                        `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} / HDR10+ selesai disebarkan ke semua akaun penonton.`
-                                });
-
-                                try {
-                                    await sock.sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
-                            } else if (targetMode === 'TT') {
-                                const ttFileName = `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`;
-                                outputPath = path.join(TEMP_DIR, ttFileName);
-                                console.log(`[FFmpeg TikTok Crystal] 1080p${targetFps} ${targetBitrate} VBV (+faststart, aresample) | bf=2 | CAS 0.14 | PreCompressed: ${isPreCompressed} | HDR: ${isHDR} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
-
-                                const ttSent = await safeSendMessage(sock, remoteJid, {
-                                    document: { stream: fs.createReadStream(outputPath) },
-                                    mimetype: 'video/mp4',
-                                    fileName: ttFileName
-                                }, { quoted: msg });
-                                if (ttSent && ttSent.key && ttSent.key.id && ttSent.message) {
-                                    storeCachedMessage(ttSent.key.id, ttSent.message);
-                                }
-
-                                const preCompNotice = isPreCompressed
-                                    ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
-                                    : '';
-
-                                await sendCachedMessage(sock, remoteJid, {
-                                    text:
-                                        `${preCompNotice}` +
-                                        `✅ *Video TikTok Crystal 1080p ${targetFps}fps (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
-                                        `Panduan muat naik supaya semua penonton menerima stream *1080p${targetFps}* tajam tanpa pecah:\n` +
-                                        `1. Simpan dokumen di atas ke *Files / Galeri* (siap \`+faststart\` lancar tanpa sangkut & audio selari 100%).\n` +
-                                        `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
-                                        `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} selesai disebarkan ke semua akaun penonton.`
-                                });
-
-                                try {
-                                    await sock.sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
-                            } else {
-                                if (targetMode === 'WASPLIT' && durationSec > 360) {
-                                    await sendHumanReply(sock, remoteJid, {
-                                        text: `⚠️ Video melebihi 6 minit. Sila hantar video bawah 6 minit untuk mod WASPLIT.`
-                                    }, { quoted: msg });
-                                    return;
-                                }
-
-                                const waPreCompNotice = isWaPreCompressed
-                                    ? `⚠️ *Nota Penting:* Video yang anda hantar tadi telah dimampatkan sebelum sampai ke bot. Untuk ketajaman maksimum tanpa pecah, sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal ke bot.\n\n`
-                                    : '';
-
-                                const waSpec = getWaBaseSpec(probeInfo);
-                                const { is4K, resLabel, targetFps: waFps, splitSegmentSec } = waSpec;
-
-                                if (targetMode === 'WASPLIT' && durationSec > splitSegmentSec + 1) {
-                                    cleanupStaleTempMedia(15 * 60 * 1000);
-                                    const totalParts = Math.ceil(durationSec / splitSegmentSec);
-
-                                    console.log(`[FFmpeg WASPLIT ${resLabel}] ${resLabel} ${waFps}fps CRF=${waSpec.crfVal} maxrate=${waSpec.maxRate} | ${totalParts} bahagian x ${splitSegmentSec}s | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
-
-                                    for (let partIndex = 0; partIndex < totalParts; partIndex++) {
-                                        const startSec = (partIndex * splitSegmentSec).toFixed(3);
-                                        const clipDur = Math.min(splitSegmentSec, Math.max(0.5, durationSec - partIndex * splitSegmentSec)).toFixed(3);
-                                        const partFileName = `WA_Status_Part${partIndex + 1}of${totalParts}_${resLabel}_${waFps}fps_${Date.now()}.mp4`;
-                                        const partPath = path.join(TEMP_DIR, partFileName);
-                                        generatedParts.push(partPath);
-
-                                        try {
-                                            await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
-
-                                            const partSent = await safeSendMessage(currentSock || sock, remoteJid, {
-                                                video: { stream: fs.createReadStream(partPath) },
-                                                mimetype: 'video/mp4',
-                                                hd: true
-                                            }, { quoted: msg });
-                                            if (partSent && partSent.key && partSent.key.id && partSent.message) {
-                                                storeCachedMessage(partSent.key.id, partSent.message);
-                                            }
-                                        } finally {
-                                            if (fs.existsSync(partPath)) { try { fs.unlinkSync(partPath); } catch {} }
-                                        }
-                                    }
-
-                                    incrementStat('videosProcessed');
-
-                                    await sendCachedMessage(currentSock || sock, remoteJid, {
-                                        text:
-                                            `${waPreCompNotice}` +
-                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`
-                                    });
-                                } else {
-                                    const isShortSplitFallback = (targetMode === 'WASPLIT');
-                                    const waFileName = `WA_Status_${resLabel}_${waFps}fps_${Date.now()}.mp4`;
-                                    outputPath = path.join(TEMP_DIR, waFileName);
-
-                                    const { crfVal, maxRate, audioCopied } = await transcodeWaStatusVideo(inputPath, outputPath, ffmpegPath, probeInfo);
-                                    console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
-
-                                    const waSent = await safeSendMessage(currentSock || sock, remoteJid, {
-                                        video: { stream: fs.createReadStream(outputPath) },
-                                        mimetype: 'video/mp4',
-                                        hd: true
-                                    }, { quoted: msg });
-                                    if (waSent && waSent.key && waSent.key.id && waSent.message) {
-                                        storeCachedMessage(waSent.key.id, waSent.message);
-                                    }
-
-                                    const shortFallbackNote = isShortSplitFallback
-                                        ? `ℹ️ Video anda sudah muat dalam 1 klip penuh (${durationSec.toFixed(1)}s), jadi ia diproses terus sebagai 1 video ${resLabel} HD tanpa perlu dipotong.\n\n`
-                                        : '';
-                                    const longVideoSplitTip = (is4K && durationSec > 32) || durationSec > 65
-                                        ? `\n• _Tip: Untuk kualiti maksimum pada video panjang (${Math.round(durationSec)}s), taip *WASPLIT* supaya dipotong automatik (${splitSegmentSec}s setiap bahagian)._`
-                                        : `\n• _Video panjang? Taip *WASPLIT* untuk potong automatik ${resLabel} HD._`;
-
-                                    await sendCachedMessage(currentSock || sock, remoteJid, {
-                                        text:
-                                            `${waPreCompNotice}${shortFallbackNote}` +
-                                            `✅ *Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!*\n\n` +
-                                            `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n` +
-                                            `2. *Jangan* tambah teks, sticker, atau lagu dalam editor WhatsApp supaya kualiti ${resLabel} kekal tajam tanpa mampatan semula.${longVideoSplitTip}`
-                                    });
-                                }
-
-                                try {
-                                    await (currentSock || sock).sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
-
-                                if (!isPaidOrAdmin && user?.phone) {
-                                    incrementDailyFreeUsage(user.phone, 'video');
-                                }
-                            }
-
-                            if (user && user.status === 'ACTIVE' && (!user.refSentToExisting || !user.refCode)) {
-                                if (!user.refCode) user.refCode = generateReferralCode(user.name, users);
-                                user.refSentToExisting = true;
-                                saveUsers(users);
-
-                                await sendHumanReply(sock, remoteJid, {
-                                    text:
-                                        `✓ *KOD REFERRAL PERIBADI ANDA: ${user.refCode}*\n\n` +
-                                        `Sebagai ahli active ${BOT_NAME}, ajak 3 rakan anda melanggan menggunakan kod *${user.refCode}* untuk menerima 1 bulan (30 hari) langganan tambahan secara percuma.`
-                                });
-                            }
-
-                            console.log(`[Selesai] Video ${targetMode} berjaya dihantar ke ${remoteJid}.`);
-
-                        } catch (err) {
-                            console.error('[Ralat Pemprosesan Video]', err);
-                            try {
-                                await sendHumanReply(sock, remoteJid, {
-                                    text: `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${err.message})`
-                                }, { quoted: msg });
-                            } catch {}
-                        } finally {
-                            for (const p of generatedParts) {
-                                if (p && fs.existsSync(p)) { try { fs.unlinkSync(p); } catch {} }
-                            }
-                            if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
-                            if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
-                            if (global.gc) {
-                                try {
-                                    global.gc();
-                                    const mem = process.memoryUsage();
-                                    console.log(`[GC Video Selesai] RAM aktif: ${(mem.rss / 1024 / 1024).toFixed(1)} MB`);
-                                } catch {}
-                            }
+                    if (!userQueueState.batchPromptSent) {
+                        userQueueState.batchPromptSent = true;
+                        if (isSuperAdminSender(msg, senderJid, user)) {
+                            await sendHumanReply(sock, remoteJid, {
+                                text:
+                                    `*PILIH MOD PEMPROSESAN VIDEO (SUPERADMIN)*\n\n` +
+                                    `Balas nombor atau kod mod di bawah:\n` +
+                                    `• *1* atau *WA* — WhatsApp Status HD (Video Penuh)\n` +
+                                    `• *2* atau *WASPLIT* — WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)\n` +
+                                    `• *3* atau *TT* — TikTok Crystal 1080p SDR (Superadmin)\n` +
+                                    `• *4* atau *TTHDR* — TikTok 10-bit HDR10+ Glow (Superadmin)`
+                            }, { quoted: msg });
+                        } else {
+                            await sendHumanReply(sock, remoteJid, {
+                                text:
+                                    `*PILIH MOD PEMPROSESAN VIDEO*\n\n` +
+                                    `Balas nombor atau kod mod di bawah:\n` +
+                                    `• *1* atau *WA* — WhatsApp Status HD (Video Penuh)\n` +
+                                    `• *2* atau *WASPLIT* — WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)`
+                            }, { quoted: msg });
                         }
                     }
-                });
 
-                if (!enqueueResult.success) {
-                    if (enqueueResult.reason === 'full') {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `MAKLUMAN: Kapasiti giliran pemprosesan sedang penuh (${MAX_QUEUE_SIZE}/${MAX_QUEUE_SIZE} video). Sila tunggu beberapa minit sebelum menghantar semula video anda.`
-                        }, { quoted: msg });
-                    } else if (enqueueResult.reason === 'duplicate') {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `PERINGATAN: Anda sudah mempunyai satu media yang sedang diproses dalam giliran. Sila tunggu video semasa selesai sebelum menghantar video baharu.`
-                        }, { quoted: msg });
-                    }
-                } else {
-                    if (enqueueResult.position > 1) {
-                        await sendHumanReply(sock, remoteJid, {
-                            text: `Video diterima (Mod ${targetMode === 'TT' ? 'TikTok 1080p 60fps' : 'WhatsApp Status HD'}). Anda berada di giliran ke-${enqueueResult.position}. Sistem akan memproses sebaik sahaja giliran tiba.`
-                        }, { quoted: msg });
+                    const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
+                    if (totalQueued > 1 && !userQueueState.queueWarned) {
+                        userQueueState.queueWarned = true;
+                        try {
+                            await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
+                        } catch {}
                     }
                 }
             }
