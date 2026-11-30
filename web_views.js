@@ -436,7 +436,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <div class="step-card">
             <div class="step-num">3</div>
             <div class="step-title">Bot Hantar Fail HD ke WhatsApp</div>
-            <div class="step-desc">Sistem memproses fail secara beratur dan terus menghantar dokumen HD ke WhatsApp anda.</div>
+            <div class="step-desc">Sistem memproses fail secara beratur dan terus menghantar video/gambar HD ke WhatsApp anda.</div>
           </div>
         </div>
       </section>
@@ -459,7 +459,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
       <section class="card">
         <div class="section-label">Portal Muat Naik Terus</div>
         <h2>Muat Naik Video atau Gambar Asal</h2>
-        <p class="sub" style="margin-top:4px;">Fail anda akan diproses mengikut giliran dan dihantar sebagai dokumen HD terus ke WhatsApp anda.</p>
+        <p class="sub" style="margin-top:4px;">Fail anda akan diproses mengikut giliran dan dihantar sebagai video/gambar HD terus ke WhatsApp anda.</p>
 
         <input id="media-file-input" type="file" accept="video/*,image/*,.mov,.mp4,.m4v,.mkv,.heic,.heif,.webp" class="hidden">
         <div id="dropzone" class="dropzone" style="margin-top:16px;">

@@ -1266,14 +1266,9 @@ async function processUserQueue(userKey) {
                             const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
 
                             const sendSock = currentSock || activeSock;
-                            const imgPayload = isWebJob
-                                ? {
-                                    document: { stream: fs.createReadStream(outputPath) },
-                                    mimetype: 'image/jpeg',
-                                    fileName: `ClearStatus_Photo_2560px_${Date.now()}.jpg`
-                                }
-                                : { image: { stream: fs.createReadStream(outputPath) } };
-                            const imgSent = await safeSendMessage(sendSock, remoteJid, imgPayload, quoteOpts);
+                            const imgSent = await safeSendMessage(sendSock, remoteJid, {
+                                image: { stream: fs.createReadStream(outputPath) }
+                            }, quoteOpts);
                             if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
                                 storeCachedMessage(imgSent.key.id, imgSent.message);
                             }
@@ -1284,9 +1279,7 @@ async function processUserQueue(userKey) {
                                     `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
                                     `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
                                     `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
-                                    (isWebJob
-                                        ? `Simpan dokumen di atas ke Galeri dan muat naik ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
-                                        : `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`)
+                                    `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
                             });
 
                             if (!isWebJob && msg) {
@@ -1472,18 +1465,11 @@ async function processUserQueue(userKey) {
                                         try {
                                             await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
 
-                                            const partPayload = isWebJob
-                                                ? {
-                                                    document: { stream: fs.createReadStream(partPath) },
-                                                    mimetype: 'video/mp4',
-                                                    fileName: partFileName
-                                                }
-                                                : {
-                                                    video: { stream: fs.createReadStream(partPath) },
-                                                    mimetype: 'video/mp4',
-                                                    hd: true
-                                                };
-                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, partPayload, quoteOpts);
+                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                                video: { stream: fs.createReadStream(partPath) },
+                                                mimetype: 'video/mp4',
+                                                hd: true
+                                            }, quoteOpts);
                                             if (partSent && partSent.key && partSent.key.id && partSent.message) {
                                                 storeCachedMessage(partSent.key.id, partSent.message);
                                             }
@@ -1497,10 +1483,7 @@ async function processUserQueue(userKey) {
                                     await sendCachedMessage(currentSock || sendSock, remoteJid, {
                                         text:
                                             `${waPreCompNotice}` +
-                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* ` +
-                                            (isWebJob
-                                                ? `Simpan dokumen di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) dan muat naik ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
-                                                : `Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`)
+                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`
                                     });
                                 } else {
                                     const isShortSplitFallback = (targetMode === 'WASPLIT');
@@ -1510,18 +1493,11 @@ async function processUserQueue(userKey) {
                                     const { crfVal, maxRate, audioCopied } = await transcodeWaStatusVideo(inputPath, outputPath, ffmpegPath, probeInfo);
                                     console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
 
-                                    const waPayload = isWebJob
-                                        ? {
-                                            document: { stream: fs.createReadStream(outputPath) },
-                                            mimetype: 'video/mp4',
-                                            fileName: waFileName
-                                        }
-                                        : {
-                                            video: { stream: fs.createReadStream(outputPath) },
-                                            mimetype: 'video/mp4',
-                                            hd: true
-                                        };
-                                    const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, waPayload, quoteOpts);
+                                    const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                        video: { stream: fs.createReadStream(outputPath) },
+                                        mimetype: 'video/mp4',
+                                        hd: true
+                                    }, quoteOpts);
                                     if (waSent && waSent.key && waSent.key.id && waSent.message) {
                                         storeCachedMessage(waSent.key.id, waSent.message);
                                     }
@@ -1537,9 +1513,7 @@ async function processUserQueue(userKey) {
                                         text:
                                             `${waPreCompNotice}${shortFallbackNote}` +
                                             `✅ *Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!*\n\n` +
-                                            (isWebJob
-                                                ? `1. Simpan dokumen di atas ke Galeri dan muat naik terus ke *My Status*.\n`
-                                                : `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n`) +
+                                            `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n` +
                                             `2. *Jangan* tambah teks, sticker, atau lagu dalam editor WhatsApp supaya kualiti ${resLabel} kekal tajam tanpa mampatan semula.${longVideoSplitTip}`
                                     });
                                 }
@@ -4107,7 +4081,7 @@ function ensureHttpServer() {
 
                 return res.json({
                     success: true,
-                    message: `Fail berjaya dimuat naik dan dimasukkan ke dalam giliran. Dokumen HD akan terus dihantar ke WhatsApp +${phone}.`,
+                    message: `Fail berjaya dimuat naik dan dimasukkan ke dalam giliran. Video/gambar HD akan terus dihantar ke WhatsApp +${phone}.`,
                     queuePosition: userQueueState.readyQueue.length
                 });
             } catch (err) {
