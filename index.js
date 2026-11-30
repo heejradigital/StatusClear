@@ -35,6 +35,8 @@ const crypto = require('crypto');
 const os = require('os');
 const { pipeline } = require('stream/promises');
 const heicConvert = require('heic-convert');
+const express = require('express');
+const multer = require('multer');
 
 const BOT_NAME = "Status Clear By Danial";
 const MAX_QUEUE_SIZE = 25;
@@ -1140,6 +1142,36 @@ const globalFfmpegLock = {
     }
 };
 
+function recordUploadActivity({ phone, source = 'whatsapp', mediaType = 'video', mode = 'WA', status = 'completed', note = '' }) {
+    try {
+        const stats = loadStats();
+        const todayMYT = getTodayMytDateString();
+        if (!Array.isArray(stats.recentUploads)) stats.recentUploads = [];
+        if (!stats.todayUploads || stats.todayUploads.date !== todayMYT) {
+            stats.todayUploads = { date: todayMYT, count: 0 };
+        }
+        if (status === 'completed') {
+            stats.todayUploads.count += 1;
+        }
+        stats.recentUploads.unshift({
+            id: `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            phone: String(phone || ''),
+            source,
+            mediaType,
+            mode,
+            status,
+            note: String(note || '').slice(0, 120),
+            timestamp: new Date().toISOString()
+        });
+        if (stats.recentUploads.length > 100) {
+            stats.recentUploads = stats.recentUploads.slice(0, 100);
+        }
+        saveStats(stats);
+    } catch (e) {
+        console.error('[recordUploadActivity Error]:', e.message);
+    }
+}
+
 async function processUserQueue(userKey) {
     const userState = getUserMediaQueue(userKey);
     if (userState.isProcessing) return;
@@ -1151,6 +1183,8 @@ async function processUserQueue(userKey) {
             if (!job) continue;
 
             const { msg, remoteJid, senderJid, mediaType, isSuperAdmin } = job;
+            const isWebJob = job.source === 'web';
+            const quoteOpts = (!isWebJob && msg) ? { quoted: msg } : {};
             const liveSock = currentSock || job.sock;
 
             const freshUsers = loadUsers();
@@ -1168,10 +1202,13 @@ async function processUserQueue(userKey) {
                 const overPhotoLimit = mediaType === 'photo' && dailyUsage.photos >= 1;
                 const overVideoLimit = mediaType === 'video' && dailyUsage.videos >= 1;
                 if (overPhotoLimit || overVideoLimit) {
+                    if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) {
+                        try { fs.unlinkSync(job.localFilePath); } catch {}
+                    }
                     if (!userState.quotaWarned) {
                         userState.quotaWarned = true;
                         try {
-                            await sendHumanReply(liveSock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, { quoted: msg });
+                            if (liveSock) await sendHumanReply(liveSock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, quoteOpts);
                         } catch {}
                     }
                     continue;
@@ -1181,23 +1218,32 @@ async function processUserQueue(userKey) {
             try {
                 await globalFfmpegLock.run(async () => {
                     const activeSock = currentSock || job.sock;
+                    if (!activeSock) {
+                        throw new Error('Bot WhatsApp sedang menyambung semula. Sila cuba sebentar lagi.');
+                    }
 
                     if (mediaType === 'photo') {
                         const { isHeicJob, heicExt } = job;
                         const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-                        const rawHeicPath = isHeicJob ? path.join(TEMP_DIR, `raw_${fileId}${heicExt}`) : null;
-                        const inputPath = path.join(TEMP_DIR, `input_${fileId}.jpg`);
+                        const rawHeicPath = isHeicJob ? (isWebJob ? job.localFilePath : path.join(TEMP_DIR, `raw_${fileId}${heicExt}`)) : null;
+                        const inputPath = (!isHeicJob && isWebJob) ? job.localFilePath : path.join(TEMP_DIR, `input_${fileId}.jpg`);
                         const outputPath = path.join(TEMP_DIR, `status_clear_photo_${fileId}.jpg`);
 
                         try {
-                            try {
-                                await activeSock.sendMessage(remoteJid, {
-                                    react: { text: '⏳', key: msg.key }
-                                });
-                            } catch {}
+                            if (!isWebJob && msg) {
+                                try {
+                                    await activeSock.sendMessage(remoteJid, {
+                                        react: { text: '⏳', key: msg.key }
+                                    });
+                                } catch {}
+                            }
 
-                            console.log(`\n[Pemprosesan Imej Bermula] Memuat turun foto${isHeicJob ? ` (${heicExt.toUpperCase()})` : ''} dari ${remoteJid}...`);
-                            await downloadWhatsAppMediaWithTimeout(msg, isHeicJob ? rawHeicPath : inputPath, activeSock, 90000);
+                            if (!isWebJob) {
+                                console.log(`\n[Pemprosesan Imej Bermula] Memuat turun foto${isHeicJob ? ` (${heicExt.toUpperCase()})` : ''} dari ${remoteJid}...`);
+                                await downloadWhatsAppMediaWithTimeout(msg, isHeicJob ? rawHeicPath : inputPath, activeSock, 90000);
+                            } else {
+                                console.log(`\n[Web Portal Imej Bermula] Memproses foto${isHeicJob ? ` (${heicExt.toUpperCase()})` : ''} untuk ${remoteJid}...`);
+                            }
 
                             if (isHeicJob) {
                                 console.log(`[HEIC/HEIF Convert] Menyahkod ${path.basename(rawHeicPath)} ke JPEG (Q=0.98)...`);
@@ -1220,9 +1266,14 @@ async function processUserQueue(userKey) {
                             const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
 
                             const sendSock = currentSock || activeSock;
-                            const imgSent = await safeSendMessage(sendSock, remoteJid, {
-                                image: { stream: fs.createReadStream(outputPath) }
-                            }, { quoted: msg });
+                            const imgPayload = isWebJob
+                                ? {
+                                    document: { stream: fs.createReadStream(outputPath) },
+                                    mimetype: 'image/jpeg',
+                                    fileName: `ClearStatus_Photo_2560px_${Date.now()}.jpg`
+                                }
+                                : { image: { stream: fs.createReadStream(outputPath) } };
+                            const imgSent = await safeSendMessage(sendSock, remoteJid, imgPayload, quoteOpts);
                             if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
                                 storeCachedMessage(imgSent.key.id, imgSent.message);
                             }
@@ -1233,18 +1284,31 @@ async function processUserQueue(userKey) {
                                     `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
                                     `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
                                     `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
-                                    `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
+                                    (isWebJob
+                                        ? `Simpan dokumen di atas ke Galeri dan muat naik ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
+                                        : `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`)
                             });
 
-                            try {
-                                await sendSock.sendMessage(remoteJid, {
-                                    react: { text: '✅', key: msg.key }
-                                });
-                            } catch {}
+                            if (!isWebJob && msg) {
+                                try {
+                                    await sendSock.sendMessage(remoteJid, {
+                                        react: { text: '✅', key: msg.key }
+                                    });
+                                } catch {}
+                            }
 
                             if (!isPaidOrAdmin && latestUser?.phone) {
                                 incrementDailyFreeUsage(latestUser.phone, 'photo');
                             }
+                            if (isWebJob && latestUser?.phone) {
+                                const wUsers = loadUsers();
+                                const wRec = wUsers[latestUser.phone] || Object.values(wUsers).find(u => u && u.phone === latestUser.phone);
+                                if (wRec) {
+                                    wRec.webUploads = (wRec.webUploads || 0) + 1;
+                                    saveUsers(wUsers);
+                                }
+                            }
+                            recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType: 'photo', mode: 'PHOTO', status: 'completed', note: `${sizeKB} KB` });
 
                             if (latestUser && latestUser.status === 'ACTIVE' && (!latestUser.refSentToExisting || !latestUser.refCode)) {
                                 const refUsers = loadUsers();
@@ -1264,6 +1328,7 @@ async function processUserQueue(userKey) {
 
                             console.log(`[Selesai] Foto HD (${sizeKB} KB) berjaya dihantar ke ${remoteJid}.`);
                         } finally {
+                            if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) { try { fs.unlinkSync(job.localFilePath); } catch {} }
                             if (rawHeicPath && fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
                             if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
                             if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
@@ -1279,20 +1344,25 @@ async function processUserQueue(userKey) {
                         const { sizeMB, videoInputExt } = job;
                         const targetMode = (job.mode === 'TTHDR' || job.mode === 'TT' || job.mode === 'WASPLIT') ? job.mode : 'WA';
                         const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-                        const inputPath = path.join(TEMP_DIR, `input_${fileId}${videoInputExt}`);
+                        const inputPath = isWebJob ? job.localFilePath : path.join(TEMP_DIR, `input_${fileId}${videoInputExt}`);
                         let outputPath = path.join(TEMP_DIR, `status_clear_60fps_${fileId}.mp4`);
                         const generatedParts = [];
 
                         try {
-                            try {
-                                await activeSock.sendMessage(remoteJid, {
-                                    react: { text: '⏳', key: msg.key }
-                                });
-                            } catch {}
+                            if (!isWebJob && msg) {
+                                try {
+                                    await activeSock.sendMessage(remoteJid, {
+                                        react: { text: '⏳', key: msg.key }
+                                    });
+                                } catch {}
+                            }
 
-                            console.log(`\n[Pemprosesan Video ${targetMode} Bermula] Memuat turun video (${sizeMB} MB, format ${videoInputExt}) dari ${remoteJid}...`);
-
-                            await downloadWhatsAppMediaWithTimeout(msg, inputPath, activeSock, 90000);
+                            if (!isWebJob) {
+                                console.log(`\n[Pemprosesan Video ${targetMode} Bermula] Memuat turun video (${sizeMB} MB, format ${videoInputExt}) dari ${remoteJid}...`);
+                                await downloadWhatsAppMediaWithTimeout(msg, inputPath, activeSock, 90000);
+                            } else {
+                                console.log(`\n[Web Portal Video ${targetMode} Bermula] Memproses video (${sizeMB} MB) untuk ${remoteJid}...`);
+                            }
 
                             const probeInfo = await probeVideo(inputPath, ffprobePath);
                             const { duration: durationSec, fps: sourceFps, isHDR, colorTransfer, isPreCompressed, isWaPreCompressed } = probeInfo;
@@ -1309,7 +1379,7 @@ async function processUserQueue(userKey) {
                                     document: { stream: fs.createReadStream(outputPath) },
                                     mimetype: 'video/mp4',
                                     fileName: hdrFileName
-                                }, { quoted: msg });
+                                }, quoteOpts);
                                 if (hdrSent && hdrSent.key && hdrSent.key.id && hdrSent.message) {
                                     storeCachedMessage(hdrSent.key.id, hdrSent.message);
                                 }
@@ -1328,11 +1398,13 @@ async function processUserQueue(userKey) {
                                         `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} / HDR10+ selesai disebarkan ke semua akaun penonton.`
                                 });
 
-                                try {
-                                    await sendSock.sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
+                                if (!isWebJob && msg) {
+                                    try {
+                                        await sendSock.sendMessage(remoteJid, {
+                                            react: { text: '✅', key: msg.key }
+                                        });
+                                    } catch {}
+                                }
                             } else if (targetMode === 'TT') {
                                 const ttFileName = `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, ttFileName);
@@ -1343,7 +1415,7 @@ async function processUserQueue(userKey) {
                                     document: { stream: fs.createReadStream(outputPath) },
                                     mimetype: 'video/mp4',
                                     fileName: ttFileName
-                                }, { quoted: msg });
+                                }, quoteOpts);
                                 if (ttSent && ttSent.key && ttSent.key.id && ttSent.message) {
                                     storeCachedMessage(ttSent.key.id, ttSent.message);
                                 }
@@ -1362,20 +1434,22 @@ async function processUserQueue(userKey) {
                                         `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} selesai disebarkan ke semua akaun penonton.`
                                 });
 
-                                try {
-                                    await sendSock.sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
+                                if (!isWebJob && msg) {
+                                    try {
+                                        await sendSock.sendMessage(remoteJid, {
+                                            react: { text: '✅', key: msg.key }
+                                        });
+                                    } catch {}
+                                }
                             } else {
                                 if (targetMode === 'WASPLIT' && durationSec > 360) {
                                     await sendHumanReply(sendSock, remoteJid, {
                                         text: `⚠️ Video melebihi 6 minit. Sila hantar video bawah 6 minit untuk mod WASPLIT.`
-                                    }, { quoted: msg });
+                                    }, quoteOpts);
                                     return;
                                 }
 
-                                const waPreCompNotice = isWaPreCompressed
+                                const waPreCompNotice = (!isWebJob && isWaPreCompressed)
                                     ? `⚠️ *Nota Penting:* Video yang anda hantar tadi telah dimampatkan sebelum sampai ke bot. Untuk ketajaman maksimum tanpa pecah, sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal ke bot.\n\n`
                                     : '';
 
@@ -1398,11 +1472,18 @@ async function processUserQueue(userKey) {
                                         try {
                                             await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
 
-                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                                video: { stream: fs.createReadStream(partPath) },
-                                                mimetype: 'video/mp4',
-                                                hd: true
-                                            }, { quoted: msg });
+                                            const partPayload = isWebJob
+                                                ? {
+                                                    document: { stream: fs.createReadStream(partPath) },
+                                                    mimetype: 'video/mp4',
+                                                    fileName: partFileName
+                                                }
+                                                : {
+                                                    video: { stream: fs.createReadStream(partPath) },
+                                                    mimetype: 'video/mp4',
+                                                    hd: true
+                                                };
+                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, partPayload, quoteOpts);
                                             if (partSent && partSent.key && partSent.key.id && partSent.message) {
                                                 storeCachedMessage(partSent.key.id, partSent.message);
                                             }
@@ -1416,7 +1497,10 @@ async function processUserQueue(userKey) {
                                     await sendCachedMessage(currentSock || sendSock, remoteJid, {
                                         text:
                                             `${waPreCompNotice}` +
-                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`
+                                            `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* ` +
+                                            (isWebJob
+                                                ? `Simpan dokumen di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) dan muat naik ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
+                                                : `Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`)
                                     });
                                 } else {
                                     const isShortSplitFallback = (targetMode === 'WASPLIT');
@@ -1426,11 +1510,18 @@ async function processUserQueue(userKey) {
                                     const { crfVal, maxRate, audioCopied } = await transcodeWaStatusVideo(inputPath, outputPath, ffmpegPath, probeInfo);
                                     console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
 
-                                    const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                        video: { stream: fs.createReadStream(outputPath) },
-                                        mimetype: 'video/mp4',
-                                        hd: true
-                                    }, { quoted: msg });
+                                    const waPayload = isWebJob
+                                        ? {
+                                            document: { stream: fs.createReadStream(outputPath) },
+                                            mimetype: 'video/mp4',
+                                            fileName: waFileName
+                                        }
+                                        : {
+                                            video: { stream: fs.createReadStream(outputPath) },
+                                            mimetype: 'video/mp4',
+                                            hd: true
+                                        };
+                                    const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, waPayload, quoteOpts);
                                     if (waSent && waSent.key && waSent.key.id && waSent.message) {
                                         storeCachedMessage(waSent.key.id, waSent.message);
                                     }
@@ -1446,21 +1537,35 @@ async function processUserQueue(userKey) {
                                         text:
                                             `${waPreCompNotice}${shortFallbackNote}` +
                                             `✅ *Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!*\n\n` +
-                                            `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n` +
+                                            (isWebJob
+                                                ? `1. Simpan dokumen di atas ke Galeri dan muat naik terus ke *My Status*.\n`
+                                                : `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n`) +
                                             `2. *Jangan* tambah teks, sticker, atau lagu dalam editor WhatsApp supaya kualiti ${resLabel} kekal tajam tanpa mampatan semula.${longVideoSplitTip}`
                                     });
                                 }
 
-                                try {
-                                    await (currentSock || sendSock).sendMessage(remoteJid, {
-                                        react: { text: '✅', key: msg.key }
-                                    });
-                                } catch {}
+                                if (!isWebJob && msg) {
+                                    try {
+                                        await (currentSock || sendSock).sendMessage(remoteJid, {
+                                            react: { text: '✅', key: msg.key }
+                                        });
+                                    } catch {}
+                                }
 
                                 if (!isPaidOrAdmin && latestUser?.phone) {
                                     incrementDailyFreeUsage(latestUser.phone, 'video');
                                 }
                             }
+
+                            if (isWebJob && latestUser?.phone) {
+                                const wUsers = loadUsers();
+                                const wRec = wUsers[latestUser.phone] || Object.values(wUsers).find(u => u && u.phone === latestUser.phone);
+                                if (wRec) {
+                                    wRec.webUploads = (wRec.webUploads || 0) + 1;
+                                    saveUsers(wUsers);
+                                }
+                            }
+                            recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType: 'video', mode: targetMode, status: 'completed', note: `${sizeMB} MB` });
 
                             if (latestUser && latestUser.status === 'ACTIVE' && (!latestUser.refSentToExisting || !latestUser.refCode)) {
                                 const refUsers = loadUsers();
@@ -1480,6 +1585,7 @@ async function processUserQueue(userKey) {
 
                             console.log(`[Selesai] Video ${targetMode} berjaya dihantar ke ${remoteJid}.`);
                         } finally {
+                            if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) { try { fs.unlinkSync(job.localFilePath); } catch {} }
                             for (const p of generatedParts) {
                                 if (p && fs.existsSync(p)) { try { fs.unlinkSync(p); } catch {} }
                             }
@@ -1497,12 +1603,15 @@ async function processUserQueue(userKey) {
                 });
             } catch (jobErr) {
                 console.error(`[Ralat Pemprosesan ${mediaType === 'photo' ? 'Imej' : 'Video'}]`, jobErr);
+                recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType, mode: job.mode || 'WA', status: 'failed', note: jobErr.message });
                 try {
-                    await sendHumanReply(currentSock || job.sock, remoteJid, {
-                        text: mediaType === 'photo'
-                            ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
-                            : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`
-                    }, { quoted: msg });
+                    if (currentSock || job.sock) {
+                        await sendHumanReply(currentSock || job.sock, remoteJid, {
+                            text: mediaType === 'photo'
+                                ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
+                                : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`
+                        }, quoteOpts);
+                    }
                 } catch {}
             }
 
@@ -2349,7 +2458,7 @@ function getWhatsAppReturnUrl(status = 'success') {
     return `https://wa.me/${botWaNumber}?text=${encodeURIComponent('Pembayaran dibatalkan')}`;
 }
 
-async function createChipCheckout({ userKey, phone, formattedName, userEmail = '', planType = 'WA', planTitle = 'WhatsApp Status HD (30 Hari)', amountRM = '11.99', days = 30, platform = 'whatsapp', appliedRefCode = '' }) {
+async function createChipCheckout({ userKey, phone, formattedName, userEmail = '', planType = 'WA', planTitle = 'WhatsApp Status HD (30 Hari)', amountRM = '11.99', days = 30, platform = 'whatsapp', appliedRefCode = '', successRedirect = '', cancelRedirect = '' }) {
     if (!CHIP_BRAND_ID || !CHIP_API_KEY) {
         throw new Error('CHIP_BRAND_ID atau CHIP_API_KEY belum dikonfigurasikan di Environment Variables.');
     }
@@ -2395,9 +2504,9 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
             }
         },
         success_callback: `${PUBLIC_BASE_URL}/webhook/chip`,
-        success_redirect: getWhatsAppReturnUrl('success'),
-        failure_redirect: getWhatsAppReturnUrl('cancel'),
-        cancel_redirect: getWhatsAppReturnUrl('cancel')
+        success_redirect: successRedirect || getWhatsAppReturnUrl('success'),
+        failure_redirect: cancelRedirect || getWhatsAppReturnUrl('cancel'),
+        cancel_redirect: cancelRedirect || getWhatsAppReturnUrl('cancel')
     };
 
     console.log(`[CHIP ASIA] Creating checkout ${invoiceRef} for ${userKey || phone} (${planType}, RM${(priceCents / 100).toFixed(2)})...`);
@@ -3293,1724 +3402,300 @@ self.addEventListener('fetch', (e) => {
 });
 `;
 
-const PWA_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>StatusClear Telemetry</title>
-  <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#0A0B08">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-    body {
-      background-color: #0A0B08;
-      background-image: radial-gradient(circle at 50% -10%, rgba(198, 255, 0, 0.22), transparent 55%);
-      color: #FFFFFF;
-      font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif;
-      min-height: 100vh;
-      overflow-x: hidden;
-      padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 110px);
-    }
-    .app-container {
-      max-width: 460px;
-      margin: 0 auto;
-      padding: calc(env(safe-area-inset-top, 0px) + 24px) 18px 20px;
-    }
+const { FRONT_WEB_HTML, ADMIN_WEB_HTML } = require('./web_views');
 
-    /* TYPOGRAPHY & HEADER */
-    .top-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      margin-bottom: 22px;
-    }
-    .top-title {
-      font-size: 24px;
-      font-weight: 800;
-      letter-spacing: -0.5px;
-      color: #FFFFFF;
-    }
-    .top-subtitle {
-      font-size: 13px;
-      color: #8E9387;
-      margin-top: 3px;
-      font-weight: 500;
-    }
-    .status-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      background: rgba(20, 22, 18, 0.85);
-      border: 1px solid rgba(198, 255, 0, 0.25);
-      border-radius: 999px;
-      padding: 6px 14px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      color: #C6FF00;
-      box-shadow: 0 0 15px rgba(198, 255, 0, 0.12);
-    }
-    .status-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #C6FF00;
-      box-shadow: 0 0 8px #C6FF00;
-      animation: pulse 2s infinite ease-in-out;
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.4; transform: scale(0.85); }
-    }
+// -------------------------------------------------------------
+// OWASP TOP 10 SECURITY, OTP, SESSION & UPLOAD HELPERS
+// -------------------------------------------------------------
+let waConnectionState = {
+    status: 'connecting',
+    qr: null,
+    pairingCode: null,
+    phone: null,
+    connectedAt: null,
+    lastError: null
+};
 
-    /* BENTO CARDS */
-    .bento-card {
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.14);
-      border-radius: 24px;
-      padding: 20px;
-      margin-bottom: 16px;
-      position: relative;
-      overflow: hidden;
-      box-shadow: 0 12px 30px rgba(0,0,0,0.45);
-      transition: border-color 0.2s ease, transform 0.2s ease;
-    }
-    .bento-card:hover {
-      border-color: rgba(198, 255, 0, 0.28);
-    }
+const WEB_UPLOAD_DIR = path.join(TEMP_DIR, 'web_uploads');
+if (!fs.existsSync(WEB_UPLOAD_DIR)) {
+    fs.mkdirSync(WEB_UPLOAD_DIR, { recursive: true });
+}
 
-    /* HERO CIRCULAR ARC GAUGE */
-    .gauge-wrapper {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 10px 0 6px;
-    }
-    .gauge-svg {
-      width: 220px;
-      height: 125px;
-    }
+const SESSION_SECRET = (process.env.SESSION_SECRET || '').trim() || crypto
+    .createHash('sha256')
+    .update(`${ADMIN_PIN}|${CHIP_API_KEY || 'statusclear_key'}|${DATA_DIR}`)
+    .digest('hex');
 
-    /* 2-COLUMN BENTO GRID */
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-    .users-action-row {
-      display: flex;
-      gap: 10px;
-      margin-bottom: 12px;
-    }
-    .action-pill-btn {
-      flex: 1;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      padding: 11px 14px;
-      border-radius: 999px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      border: 1px solid rgba(198, 255, 0, 0.28);
-      background: rgba(198, 255, 0, 0.12);
-      color: #C6FF00;
-      transition: transform 0.1s ease;
-    }
-    .action-pill-btn.solid {
-      background: #C6FF00;
-      color: #0A0B08;
-      border-color: #C6FF00;
-    }
-    .action-pill-btn:active { transform: scale(0.97); }
-    .form-input {
-      width: 100%;
-      background: #0F110D;
-      border: 1px solid rgba(198, 255, 0, 0.2);
-      border-radius: 14px;
-      padding: 11px 13px;
-      color: #FFFFFF;
-      font-family: inherit;
-      font-size: 13px;
-      outline: none;
-      margin-bottom: 10px;
-    }
-    .form-input:focus {
-      border-color: #C6FF00;
-    }
-    .form-label {
-      display: block;
-      font-size: 11px;
-      font-weight: 600;
-      color: #8E9387;
-      margin-bottom: 5px;
-    }
-    /* 3-COLUMN BENTO GRID */
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-    .mini-card {
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.14);
-      border-radius: 20px;
-      padding: 14px 12px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-    .mini-label {
-      font-size: 10px;
-      color: #8E9387;
-      font-weight: 600;
-      letter-spacing: 0.5px;
-      text-transform: uppercase;
-    }
-    .mini-val {
-      font-size: 17px;
-      font-weight: 800;
-      color: #FFFFFF;
-      margin: 8px 0 6px;
-      letter-spacing: -0.3px;
-      font-variant-numeric: tabular-nums;
-    }
-    .sparkline-svg {
-      width: 100%;
-      height: 22px;
-      overflow: visible;
-    }
+const WEB_COOKIE_NAME = 'cs_web_session';
+const ADMIN_COOKIE_NAME = 'cs_admin_session';
 
-    /* 7-DAY LINE CHART */
-    .chart-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 14px;
-    }
-    .chart-title {
-      font-size: 13px;
-      font-weight: 700;
-      color: #FFFFFF;
-      letter-spacing: -0.2px;
-    }
-    .chart-subtitle {
-      font-size: 11px;
-      color: #8E9387;
-    }
-    .line-chart-svg {
-      width: 100%;
-      height: 110px;
-      overflow: visible;
-    }
+const webOtpStore = new Map();        // phone -> { otp, expiresAt, lastSentAt, attempts }
+const otpIpRateLimit = new Map();     // ip -> [timestamps]
+const adminLoginAttempts = new Map(); // ip -> { count, lockedUntil }
 
-    /* RAILWAY COUNTDOWN CARD */
-    .railway-banner {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 12px;
-    }
-    .railway-title {
-      font-size: 14px;
-      font-weight: 700;
-      color: #FFFFFF;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .pill-btn-small {
-      background: rgba(198, 255, 0, 0.12);
-      border: 1px solid rgba(198, 255, 0, 0.3);
-      color: #C6FF00;
-      padding: 5px 12px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    /* PROGRESS BARS */
-    .ram-bar-track {
-      width: 100%;
-      height: 7px;
-      background: rgba(255, 255, 255, 0.08);
-      border-radius: 999px;
-      overflow: hidden;
-      margin: 10px 0 6px;
-    }
-    .ram-bar-fill {
-      height: 100%;
-      background: #C6FF00;
-      border-radius: 999px;
-      box-shadow: 0 0 10px rgba(198, 255, 0, 0.6);
-      transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .meta-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      color: #8E9387;
-      font-weight: 500;
-    }
-
-    /* USERS LIST */
-    .search-box {
-      width: 100%;
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.18);
-      border-radius: 16px;
-      padding: 12px 14px 12px 42px;
-      color: #FFFFFF;
-      font-family: inherit;
-      font-size: 13px;
-      outline: none;
-      margin-bottom: 12px;
-      position: relative;
-    }
-    .pill-filter-bar {
-      display: flex;
-      gap: 4px;
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.14);
-      border-radius: 999px;
-      padding: 4px;
-      margin-bottom: 16px;
-    }
-    .filter-pill {
-      flex: 1;
-      background: transparent;
-      border: none;
-      border-radius: 999px;
-      padding: 8px 6px;
-      color: #8E9387;
-      font-family: inherit;
-      font-size: 10.5px;
-      font-weight: 700;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: all 0.2s ease;
-    }
-    .filter-pill.active {
-      background: #C6FF00;
-      color: #0A0B08;
-      box-shadow: 0 0 14px rgba(198, 255, 0, 0.35);
-    }
-    .broadcast-textarea {
-      width: 100%;
-      min-height: 130px;
-      background: #0F110D;
-      border: 1px solid rgba(198, 255, 0, 0.2);
-      border-radius: 16px;
-      padding: 14px;
-      color: #FFFFFF;
-      font-family: inherit;
-      font-size: 13px;
-      line-height: 1.5;
-      resize: vertical;
-      outline: none;
-    }
-    .broadcast-textarea:focus {
-      border-color: #C6FF00;
-    }
-    .chip-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin: 12px 0;
-    }
-    .template-chip {
-      background: rgba(198, 255, 0, 0.08);
-      border: 1px solid rgba(198, 255, 0, 0.22);
-      color: #C6FF00;
-      border-radius: 999px;
-      padding: 6px 12px;
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .broadcast-status-box {
-      margin-top: 12px;
-      padding: 12px 14px;
-      border-radius: 14px;
-      background: rgba(198, 255, 0, 0.08);
-      border: 1px solid rgba(198, 255, 0, 0.22);
-      font-size: 12px;
-      color: #FFFFFF;
-      display: none;
-    }
-    .search-wrapper {
-      position: relative;
-    }
-    .search-icon {
-      position: absolute;
-      left: 14px;
-      top: 13px;
-      color: #8E9387;
-    }
-    .user-card {
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.12);
-      border-radius: 20px;
-      padding: 16px;
-      margin-bottom: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .user-card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-    }
-    .user-name {
-      font-size: 15px;
-      font-weight: 700;
-      color: #FFFFFF;
-    }
-    .user-phone {
-      font-size: 12px;
-      color: #8E9387;
-      margin-top: 2px;
-    }
-    .user-badge {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-    }
-    .user-badge.active {
-      background: #C6FF00;
-      color: #0A0B08;
-      box-shadow: 0 0 10px rgba(198, 255, 0, 0.3);
-    }
-    .user-badge.expired {
-      background: rgba(255, 255, 255, 0.08);
-      color: #8E9387;
-    }
-    .user-actions {
-      display: flex;
-      gap: 8px;
-      margin-top: 4px;
-    }
-    .btn-action {
-      flex: 1;
-      padding: 8px 10px;
-      border-radius: 12px;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      border: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: transform 0.1s ease;
-    }
-    .btn-action:active { transform: scale(0.96); }
-    .btn-action.lime { background: rgba(198, 255, 0, 0.15); color: #C6FF00; border: 1px solid rgba(198, 255, 0, 0.25); }
-    .btn-action.danger { background: rgba(255, 75, 75, 0.12); color: #FF6B6B; border: 1px solid rgba(255, 75, 75, 0.2); }
-
-    /* TRANSACTIONS FEED */
-    .tx-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 14px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    }
-    .tx-item:last-child { border-bottom: none; }
-    .tx-name { font-size: 14px; font-weight: 700; color: #FFFFFF; }
-    .tx-date { font-size: 11px; color: #8E9387; margin-top: 3px; }
-    .tx-amount { font-size: 15px; font-weight: 800; color: #C6FF00; text-align: right; }
-    .tx-pkg { font-size: 11px; color: #8E9387; margin-top: 2px; }
-
-    /* PRIMARY PILL ACTION BUTTON */
-    .primary-pill-btn {
-      width: 100%;
-      background: #C6FF00;
-      color: #0A0B08;
-      border: none;
-      border-radius: 999px;
-      padding: 16px 20px;
-      font-family: inherit;
-      font-size: 14px;
-      font-weight: 800;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      box-shadow: 0 8px 24px rgba(198, 255, 0, 0.3);
-      transition: transform 0.1s ease, filter 0.2s ease;
-      margin-top: 14px;
-    }
-    .primary-pill-btn:active { transform: scale(0.98); filter: brightness(0.9); }
-
-    /* FLOATING PILL BOTTOM NAVIGATION BAR */
-    .bottom-nav {
-      position: fixed;
-      bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
-      left: 50%;
-      transform: translateX(-50%);
-      width: calc(100% - 28px);
-      max-width: 428px;
-      background: rgba(22, 24, 19, 0.88);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
-      border: 1px solid rgba(198, 255, 0, 0.15);
-      border-radius: 999px;
-      padding: 6px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      z-index: 100;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
-    }
-    .nav-btn {
-      background: transparent;
-      border: none;
-      color: #8E9387;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 38px;
-      height: 38px;
-      border-radius: 50%;
-      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-      font-family: inherit;
-    }
-    .nav-btn.active {
-      background: #C6FF00;
-      color: #0A0B08;
-      width: auto;
-      border-radius: 999px;
-      padding: 0 13px;
-      gap: 6px;
-      font-weight: 800;
-      font-size: 12px;
-      box-shadow: 0 0 20px rgba(198, 255, 0, 0.4);
-    }
-    .nav-btn .nav-text {
-      display: none;
-    }
-    .nav-btn.active .nav-text {
-      display: inline;
-    }
-
-    /* PIN LOCK OVERLAY */
-    .pin-overlay {
-      position: fixed;
-      inset: 0;
-      background: #0A0B08;
-      background-image: radial-gradient(circle at 50% 20%, rgba(198, 255, 0, 0.2), transparent 60%);
-      z-index: 999;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: calc(env(safe-area-inset-top, 0px) + 24px) 24px calc(env(safe-area-inset-bottom, 0px) + 24px);
-      transition: opacity 0.3s ease, visibility 0.3s ease;
-    }
-    .pin-overlay.hidden {
-      opacity: 0;
-      visibility: hidden;
-      pointer-events: none;
-    }
-    .pin-dots {
-      display: flex;
-      gap: 14px;
-      margin: 28px 0 36px;
-    }
-    .pin-dot {
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      border: 1.5px solid rgba(198, 255, 0, 0.4);
-      background: transparent;
-      transition: all 0.2s ease;
-    }
-    .pin-dot.filled {
-      background: #C6FF00;
-      box-shadow: 0 0 10px #C6FF00;
-      transform: scale(1.15);
-    }
-    .keypad {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-      width: 270px;
-    }
-    .key-btn {
-      width: 74px;
-      height: 74px;
-      border-radius: 50%;
-      background: #141612;
-      border: 1px solid rgba(198, 255, 0, 0.15);
-      color: #FFFFFF;
-      font-size: 24px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      touch-action: manipulation;
-      user-select: none;
-      -webkit-user-select: none;
-      transition: background 0.1s ease, transform 0.1s ease;
-    }
-    .key-btn:active {
-      background: rgba(198, 255, 0, 0.2);
-      transform: scale(0.92);
-    }
-
-    /* TAB VIEWS */
-    .tab-content { display: none; }
-    .tab-content.active { display: block; animation: fadeIn 0.25s ease; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-  </style>
-</head>
-<body>
-
-  <!-- PIN LOCK SCREEN -->
-  <div id="pin-screen" class="pin-overlay">
-    <div style="width: 56px; height: 56px; border-radius: 20px; background: rgba(198, 255, 0, 0.12); border: 1px solid rgba(198, 255, 0, 0.28); display: flex; align-items: center; justify-content: center; margin-bottom: 18px;">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#C6FF00" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-    </div>
-    <h2 style="font-size: 20px; font-weight: 800; letter-spacing: -0.3px;">StatusClear Monitor</h2>
-    <p style="font-size: 13px; color: #8E9387; margin-top: 4px;">Enter 6-digit security PIN</p>
-    <p id="pin-error" style="font-size: 12px; color: #FF6B6B; margin-top: 8px; min-height: 16px;"></p>
-    
-    <div class="pin-dots">
-      <div class="pin-dot" id="dot-0"></div>
-      <div class="pin-dot" id="dot-1"></div>
-      <div class="pin-dot" id="dot-2"></div>
-      <div class="pin-dot" id="dot-3"></div>
-      <div class="pin-dot" id="dot-4"></div>
-      <div class="pin-dot" id="dot-5"></div>
-    </div>
-
-    <div class="keypad">
-      <button type="button" class="key-btn" onclick="pressKey('1')">1</button>
-      <button type="button" class="key-btn" onclick="pressKey('2')">2</button>
-      <button type="button" class="key-btn" onclick="pressKey('3')">3</button>
-      <button type="button" class="key-btn" onclick="pressKey('4')">4</button>
-      <button type="button" class="key-btn" onclick="pressKey('5')">5</button>
-      <button type="button" class="key-btn" onclick="pressKey('6')">6</button>
-      <button type="button" class="key-btn" onclick="pressKey('7')">7</button>
-      <button type="button" class="key-btn" onclick="pressKey('8')">8</button>
-      <button type="button" class="key-btn" onclick="pressKey('9')">9</button>
-      <button type="button" class="key-btn" style="font-size: 12px; color: #8E9387;" onclick="clearPin()">RESET</button>
-      <button type="button" class="key-btn" onclick="pressKey('0')">0</button>
-      <button type="button" class="key-btn" onclick="deletePin()">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path><line x1="18" y1="9" x2="12" y2="15"></line><line x1="12" y1="9" x2="18" y2="15"></line></svg>
-      </button>
-    </div>
-  </div>
-
-  <!-- MAIN APP CONTAINER -->
-  <div class="app-container">
-
-    <!-- TOP HEADER -->
-    <div class="top-bar">
-      <div>
-        <h1 class="top-title" id="page-heading">Dashboard</h1>
-        <p class="top-subtitle" id="current-date">Loading date...</p>
-      </div>
-      <div class="status-badge">
-        <div class="status-dot" id="wa-dot"></div>
-        <span id="wa-text">ONLINE</span>
-      </div>
-    </div>
-
-    <!-- TAB 1: OVERVIEW -->
-    <div id="tab-overview" class="tab-content active">
-
-      <!-- HERO CIRCULAR ARC GAUGE -->
-      <div class="bento-card">
-        <div class="gauge-wrapper">
-          <svg viewBox="0 0 200 120" class="gauge-svg">
-            <path d="M 25 105 A 75 75 0 0 1 175 105" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="13" stroke-linecap="round"/>
-            <path id="gauge-arc" d="M 25 105 A 75 75 0 0 1 175 105" fill="none" stroke="#C6FF00" stroke-width="13" stroke-linecap="round"
-              stroke-dasharray="235.6" stroke-dashoffset="23.5" style="filter: drop-shadow(0 0 8px rgba(198, 255, 0, 0.6)); transition: stroke-dashoffset 0.8s ease;"/>
-            <text x="100" y="80" text-anchor="middle" id="gauge-score" fill="#FFFFFF" font-family="'Plus Jakarta Sans', sans-serif" font-weight="800" font-size="38">96</text>
-            <text x="100" y="100" text-anchor="middle" fill="#8E9387" font-family="'Inter', sans-serif" font-weight="600" font-size="10" letter-spacing="1.2">SYSTEM READINESS</text>
-          </svg>
-        </div>
-        <div style="text-align: center; font-size: 12px; color: #8E9387; font-weight: 500; margin-top: 4px;">
-          Baileys Socket Active • Memory Protected
-        </div>
-      </div>
-
-      <!-- 3-COLUMN BENTO GRID -->
-      <div class="grid-3">
-        <div class="mini-card">
-          <span class="mini-label">Revenue (All)</span>
-          <span class="mini-val" id="stat-revenue" style="margin-bottom: 2px;">RM 0.00</span>
-          <span id="stat-revenue-net" style="font-size: 10.5px; color: #C6FF00; font-weight: 700; font-variant-numeric: tabular-nums; margin-bottom: 4px;">Net RM 0.00</span>
-          <svg viewBox="0 0 80 24" class="sparkline-svg">
-            <rect x="4" y="12" width="8" height="12" rx="2" fill="rgba(198,255,0,0.3)"/>
-            <rect x="20" y="8" width="8" height="16" rx="2" fill="rgba(198,255,0,0.5)"/>
-            <rect x="36" y="14" width="8" height="10" rx="2" fill="rgba(198,255,0,0.4)"/>
-            <rect x="52" y="6" width="8" height="18" rx="2" fill="rgba(198,255,0,0.7)"/>
-            <rect x="68" y="2" width="8" height="22" rx="2" fill="#C6FF00"/>
-          </svg>
-        </div>
-        <div class="mini-card">
-          <span class="mini-label">Active Users</span>
-          <span class="mini-val" id="stat-users">0</span>
-          <svg viewBox="0 0 80 24" class="sparkline-svg">
-            <path d="M 2 18 Q 20 6, 40 14 T 78 4" fill="none" stroke="#C6FF00" stroke-width="1.75" stroke-linecap="round" style="filter: drop-shadow(0 0 4px #C6FF00);"/>
-          </svg>
-        </div>
-        <div class="mini-card">
-          <span class="mini-label">HD Media</span>
-          <span class="mini-val" id="stat-media">0</span>
-          <svg viewBox="0 0 80 24" class="sparkline-svg">
-            <rect x="6" y="10" width="7" height="14" rx="2" fill="rgba(198,255,0,0.4)"/>
-            <rect x="22" y="4" width="7" height="20" rx="2" fill="rgba(198,255,0,0.8)"/>
-            <rect x="38" y="12" width="7" height="12" rx="2" fill="rgba(198,255,0,0.5)"/>
-            <rect x="54" y="6" width="7" height="18" rx="2" fill="rgba(198,255,0,0.9)"/>
-            <rect x="70" y="2" width="7" height="22" rx="2" fill="#C6FF00"/>
-          </svg>
-        </div>
-      </div>
-
-      <!-- 7-DAY LINE CHART -->
-      <div class="bento-card">
-        <div class="chart-header">
-          <div>
-            <div class="chart-title">Weekly Activity (Mon – Sun)</div>
-            <div class="chart-subtitle">Transactions & media processing volume</div>
-          </div>
-          <div style="font-size: 11px; font-weight: 700; color: #C6FF00; background: rgba(198,255,0,0.1); padding: 4px 10px; border-radius: 999px;">
-            7 Days
-          </div>
-        </div>
-        <svg viewBox="0 0 380 110" class="line-chart-svg" id="chart-svg">
-          <defs>
-            <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#C6FF00" stop-opacity="0.32"/>
-              <stop offset="100%" stop-color="#C6FF00" stop-opacity="0.0"/>
-            </linearGradient>
-          </defs>
-          <path id="chart-area" d="" fill="url(#chartGrad)"/>
-          <path id="chart-line" d="" fill="none" stroke="#C6FF00" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="filter: drop-shadow(0 0 6px rgba(198,255,0,0.7));"/>
-          <g id="chart-nodes"></g>
-          <g id="chart-labels" fill="#8E9387" font-size="10" font-family="'Inter', sans-serif" text-anchor="middle"></g>
-        </svg>
-      </div>
-
-      <!-- RAILWAY PLAN & INSIGHT CARD -->
-      <div class="bento-card">
-        <div class="railway-banner">
-          <div class="railway-title">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6FF00" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-            Railway Pro Instance
-          </div>
-          <button type="button" class="pill-btn-small" onclick="promptRailwayDate()">Edit Expiry</button>
-        </div>
-        <div class="meta-row">
-          <span>Subscription Remaining:</span>
-          <span style="color: #C6FF00; font-weight: 700;" id="railway-countdown">Checking...</span>
-        </div>
-        <div class="ram-bar-track">
-          <div class="ram-bar-fill" id="ram-fill" style="width: 32%;"></div>
-        </div>
-        <div class="meta-row">
-          <span>RAM Headroom (<span id="ram-text">120 MB / 384 MB</span>)</span>
-          <span id="ram-percent" style="font-weight: 700; color: #FFFFFF;">31%</span>
-        </div>
-      </div>
-
-    </div>
-
-    <!-- TAB 2: USERS & REFERRALS -->
-    <div id="tab-users" class="tab-content">
-      <div class="users-action-row">
-        <button type="button" class="action-pill-btn solid" onclick="toggleRegisterForm()">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
-          Register Member
-        </button>
-        <button type="button" class="action-pill-btn" id="users-sync-btn" onclick="syncAllData('users-sync-btn', 'users-sync-status')">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-          Sync Now
-        </button>
-      </div>
-
-      <div class="broadcast-status-box" id="users-sync-status" style="margin-top: 0; margin-bottom: 12px;"></div>
-
-      <!-- REGISTER MEMBER FORM -->
-      <div class="bento-card" id="register-member-card" style="display: none;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-          <span style="font-size: 14px; font-weight: 700;">Register New Member</span>
-          <button type="button" class="pill-btn-small" onclick="toggleRegisterForm(false)">Close</button>
-        </div>
-        <label class="form-label" for="reg-name">Full Name</label>
-        <input type="text" id="reg-name" class="form-input" placeholder="e.g. Muhammad Ali">
-
-        <label class="form-label" for="reg-phone">WhatsApp Phone Number</label>
-        <input type="text" id="reg-phone" class="form-input" placeholder="e.g. 0123456789 or 60123456789">
-
-        <label class="form-label" for="reg-tier">Subscription Tier</label>
-        <select id="reg-tier" class="form-input">
-          <option value="WA">WhatsApp Status HD (WA)</option>
-          <option value="TT">TikTok 1080p 60fps HD (TT)</option>
-          <option value="COMBO">Combo WhatsApp + TikTok (WA + TT)</option>
-        </select>
-
-        <label class="form-label" for="reg-months">Subscription Duration</label>
-        <select id="reg-months" class="form-input">
-          <option value="1">1 Month (30 Days)</option>
-          <option value="2">2 Months (60 Days)</option>
-          <option value="3">3 Months (90 Days)</option>
-          <option value="6">6 Months (180 Days)</option>
-          <option value="12">12 Months (365 Days)</option>
-        </select>
-
-        <label class="form-label" for="reg-refcode">Referral Code Used (Optional)</label>
-        <input type="text" id="reg-refcode" class="form-input" placeholder="e.g. ALIF123">
-
-        <button type="button" class="primary-pill-btn" id="reg-submit-btn" onclick="submitRegisterMember()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-          <span id="reg-submit-label">Activate & Save Member</span>
-        </button>
-      </div>
-
-      <div class="search-wrapper">
-        <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input type="text" class="search-box" id="user-search" placeholder="Search name, phone number, or referral code..." oninput="filterUsers()">
-      </div>
-      <div class="pill-filter-bar" id="user-filter-bar">
-        <button type="button" class="filter-pill active" id="filter-all" onclick="setUserFilter('all')">Semua (0)</button>
-        <button type="button" class="filter-pill" id="filter-wa" onclick="setUserFilter('wa')">Subs WA (0)</button>
-        <button type="button" class="filter-pill" id="filter-tt" onclick="setUserFilter('tt')">Subs TT (0)</button>
-        <button type="button" class="filter-pill" id="filter-combo" onclick="setUserFilter('combo')">Subs WA + TT (0)</button>
-      </div>
-      <div class="pill-filter-bar" id="user-pay-sort-bar" style="margin-top: -8px;">
-        <button type="button" class="filter-pill active" id="pay-filter-all" onclick="setPayFilter('all')">All</button>
-        <button type="button" class="filter-pill" id="pay-filter-paid" onclick="setPayFilter('paid')">Paid</button>
-        <button type="button" class="filter-pill" id="pay-filter-unpaid" onclick="setPayFilter('unpaid')">Unpaid</button>
-        <button type="button" class="filter-pill active" id="sort-newest" onclick="setUserSort('newest')">Newest</button>
-        <button type="button" class="filter-pill" id="sort-oldest" onclick="setUserSort('oldest')">Oldest</button>
-      </div>
-      <div id="users-list-container">
-        <!-- Rendered dynamically -->
-      </div>
-    </div>
-
-    <!-- TAB 3: CHIP ASIA PAYMENTS & PAYOUTS -->
-    <div id="tab-hitpay" class="tab-content">
-      <div class="bento-card" style="padding: 16px 20px;">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <div>
-            <span style="font-size: 14px; font-weight: 700;">CHIP Asia Gateway</span>
-            <div style="font-size: 11px; color: #8E9387; margin-top: 2px;" id="hitpay-sync-time">Live Webhook & Records</div>
-          </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 10px; font-weight: 700; color: #C6FF00; background: rgba(198,255,0,0.1); padding: 4px 10px; border-radius: 999px;" id="hitpay-status-pill">LIVE</span>
-            <button type="button" class="pill-btn-small" id="hitpay-sync-btn" onclick="syncAllData('hitpay-sync-btn', 'hitpay-sync-status')">Sync</button>
-          </div>
-        </div>
-        <div class="broadcast-status-box" id="hitpay-sync-status" style="margin-top: 10px;"></div>
-      </div>
-
-      <div class="grid-3">
-        <div class="mini-card">
-          <span class="mini-label">Gross Sales</span>
-          <span class="mini-val" id="hitpay-gross-rev" style="font-size: 15px;">RM 0.00</span>
-          <span style="font-size: 10px; color: #8E9387;">Total Collected</span>
-        </div>
-        <div class="mini-card">
-          <span class="mini-label">Net Revenue</span>
-          <span class="mini-val" id="hitpay-net-rev" style="font-size: 15px; color: #C6FF00;">RM 0.00</span>
-          <span style="font-size: 10px; color: #8E9387;">After CHIP Fee</span>
-        </div>
-        <div class="mini-card">
-          <span class="mini-label">CHIP Fees</span>
-          <span class="mini-val" id="hitpay-total-fees" style="font-size: 15px; color: #FF9F43;">RM 0.00</span>
-          <span style="font-size: 10px; color: #8E9387;">Gateway Fee</span>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="mini-card">
-          <span class="mini-label">Successful Payments</span>
-          <span class="mini-val" id="hitpay-total-collected" style="color: #C6FF00;">RM 0.00</span>
-          <span style="font-size: 11px; color: #8E9387;" id="hitpay-collected-meta">0 payments</span>
-        </div>
-        <div class="mini-card">
-          <span class="mini-label">Bank Payouts</span>
-          <span class="mini-val" id="hitpay-total-payout">RM 0.00</span>
-          <span style="font-size: 11px; color: #8E9387;" id="hitpay-payout-meta">0 payouts</span>
-        </div>
-      </div>
-
-      <div class="pill-filter-bar" id="hitpay-view-bar">
-        <button type="button" class="filter-pill active" id="hp-tab-payments" onclick="setHitPayView('payments')">Payments In (0)</button>
-        <button type="button" class="filter-pill" id="hp-tab-payouts" onclick="setHitPayView('payouts')">Bank Payouts (0)</button>
-      </div>
-
-      <div class="bento-card">
-        <div style="font-size: 12px; font-weight: 700; margin-bottom: 10px; color: #8E9387; text-transform: uppercase; letter-spacing: 0.5px;" id="hitpay-feed-heading">
-          Successful Payments Received
-        </div>
-        <div id="transactions-container">
-          <!-- Rendered dynamically -->
-        </div>
-        <div id="payouts-container" style="display: none;">
-          <!-- Rendered dynamically -->
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 4: SYSTEM & HARDWARE TELEMETRY -->
-    <div id="tab-system" class="tab-content">
-      <div class="bento-card">
-        <div style="font-size: 14px; font-weight: 700; margin-bottom: 14px;">Server Memory (Node.js RSS)</div>
-        <div class="ram-bar-track" style="height: 10px;">
-          <div class="ram-bar-fill" id="sys-ram-fill" style="width: 35%;"></div>
-        </div>
-        <div class="meta-row" style="margin-top: 10px;">
-          <span>Physical Memory:</span>
-          <span style="color: #FFFFFF; font-weight: 700;" id="sys-ram-rss">-- MB / 384 MB</span>
-        </div>
-        <div class="meta-row" style="margin-top: 6px;">
-          <span>Heap Memory:</span>
-          <span style="color: #8E9387;" id="sys-ram-heap">-- MB</span>
-        </div>
-      </div>
-
-      <div class="bento-card">
-        <div style="font-size: 14px; font-weight: 700; margin-bottom: 14px;">System & WhatsApp Telemetry</div>
-        <div class="meta-row" style="margin-bottom: 10px;">
-          <span>Server Uptime:</span>
-          <span style="color: #FFFFFF; font-weight: 700;" id="sys-uptime">--</span>
-        </div>
-        <div class="meta-row" style="margin-bottom: 10px;">
-          <span>CPU Cores & Load:</span>
-          <span style="color: #FFFFFF; font-weight: 700;" id="sys-cpu">--</span>
-        </div>
-        <div class="meta-row" style="margin-bottom: 10px;">
-          <span>Media Queue (FIFO):</span>
-          <span style="color: #C6FF00; font-weight: 700;" id="sys-queue">0 / 25</span>
-        </div>
-        <div class="meta-row">
-          <span>WhatsApp Bot Number:</span>
-          <span style="color: #FFFFFF; font-weight: 700;" id="sys-wa-num">--</span>
-        </div>
-
-        <button type="button" class="primary-pill-btn" onclick="triggerGC()">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-          Flush Memory / Trigger GC (global.gc())
-        </button>
-      </div>
-    </div>
-
-    <!-- TAB 5: BROADCAST MESSAGE -->
-    <div id="tab-broadcast" class="tab-content">
-      <div class="bento-card">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <span style="font-size: 14px; font-weight: 700;">Target Audience</span>
-          <span style="font-size: 11px; color: #C6FF00; background: rgba(198,255,0,0.1); padding: 4px 10px; border-radius: 999px;" id="broadcast-count-pill">0 Recipients</span>
-        </div>
-
-        <div class="pill-filter-bar" style="margin-bottom: 14px;">
-          <button type="button" class="filter-pill active" id="bcast-target-all" onclick="setBroadcastTarget('all')">All</button>
-          <button type="button" class="filter-pill" id="bcast-target-paid" onclick="setBroadcastTarget('paid')">Paid</button>
-          <button type="button" class="filter-pill" id="bcast-target-unpaid" onclick="setBroadcastTarget('unpaid')">Unpaid</button>
-        </div>
-
-        <div style="font-size: 12px; color: #8E9387; margin-bottom: 8px;">Quick Templates (Optional):</div>
-        <div class="chip-row">
-          <button type="button" class="template-chip" onclick="applyBroadcastTemplate('promo')">Subscription Promo</button>
-          <button type="button" class="template-chip" onclick="applyBroadcastTemplate('reminder')">Renewal Reminder</button>
-          <button type="button" class="template-chip" onclick="applyBroadcastTemplate('info')">System Update</button>
-        </div>
-
-        <textarea id="broadcast-message" class="broadcast-textarea" placeholder="Write your WhatsApp broadcast message here... Use {name} for the member's name."></textarea>
-        <div style="font-size: 11px; color: #8E9387; margin-top: 8px;">
-          Supported variable: <strong style="color: #C6FF00;">{name}</strong> • WhatsApp formatting (*bold*, _italic_)
-        </div>
-
-        <button type="button" class="primary-pill-btn" id="broadcast-send-btn" onclick="sendBroadcastMessage()">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-          <span id="broadcast-btn-label">Send Broadcast Now</span>
-        </button>
-
-        <div class="broadcast-status-box" id="broadcast-status-box"></div>
-      </div>
-    </div>
-
-  </div>
-
-  <!-- FLOATING PILL BOTTOM NAVIGATION BAR -->
-  <nav class="bottom-nav">
-    <button type="button" class="nav-btn active" id="btn-overview" onclick="switchTab('overview')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
-      <span class="nav-text">Overview</span>
-    </button>
-
-    <button type="button" class="nav-btn" id="btn-users" onclick="switchTab('users')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-      <span class="nav-text">Users</span>
-    </button>
-
-    <button type="button" class="nav-btn" id="btn-hitpay" onclick="switchTab('hitpay')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
-      <span class="nav-text">HitPay</span>
-    </button>
-
-    <button type="button" class="nav-btn" id="btn-broadcast" onclick="switchTab('broadcast')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-      <span class="nav-text">Broadcast</span>
-    </button>
-
-    <button type="button" class="nav-btn" id="btn-system" onclick="switchTab('system')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
-      <span class="nav-text">System</span>
-    </button>
-  </nav>
-
-  <script>
-    // PIN SECURITY LOGIC
-    let enteredPin = '';
-    const CORRECT_PIN = ${JSON.stringify(ADMIN_PIN)};
-
-    function escHtml(str) {
-      return String(str == null ? '' : str)
+function escapeHtml(value) {
+    return String(value == null ? '' : value)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-    }
+}
 
-    function initPin() {
-      if (localStorage.getItem('sc_pin_unlocked') === 'true') {
-        document.getElementById('pin-screen').classList.add('hidden');
-      }
-    }
-
-    function pressKey(num) {
-      if (enteredPin.length < 6) {
-        document.getElementById('pin-error').textContent = '';
-        enteredPin += num;
-        updateDots();
-        if (enteredPin.length === 6) {
-          setTimeout(verifyPin, 100);
+function sanitizeObject(obj, depth = 0) {
+    if (!obj || typeof obj !== 'object' || depth > 8) return obj;
+    if (Array.isArray(obj)) {
+        for (let i = 0; i < obj.length; i++) {
+            obj[i] = sanitizeObject(obj[i], depth + 1);
         }
-      }
+        return obj;
     }
-
-    function deletePin() {
-      if (enteredPin.length > 0) {
-        enteredPin = enteredPin.slice(0, -1);
-        updateDots();
-      }
+    const clean = {};
+    for (const key of Object.keys(obj)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        clean[key] = sanitizeObject(obj[key], depth + 1);
     }
+    return clean;
+}
 
-    function clearPin() {
-      enteredPin = '';
-      document.getElementById('pin-error').textContent = '';
-      updateDots();
+function normalizeMalaysianWebPhone(raw) {
+    let digits = String(raw || '').replace(/\D/g, '');
+    if (digits.startsWith('01')) {
+        digits = '60' + digits.slice(1);
     }
+    if (!/^601[0-9]{8,9}$/.test(digits)) return null;
+    return digits;
+}
 
-    function updateDots() {
-      for (let i = 0; i < 6; i++) {
-        const dot = document.getElementById('dot-' + i);
-        if (i < enteredPin.length) dot.classList.add('filled');
-        else dot.classList.remove('filled');
-      }
-    }
-
-    function verifyPin() {
-      if (enteredPin === CORRECT_PIN) {
-        localStorage.setItem('sc_pin_unlocked', 'true');
-        document.getElementById('pin-error').textContent = '';
-        document.getElementById('pin-screen').classList.add('hidden');
-      } else {
-        document.getElementById('pin-error').textContent = 'Invalid PIN. Please try again.';
-        enteredPin = '';
-        updateDots();
-      }
-    }
-
-    document.addEventListener('keydown', function (e) {
-      const pinScreen = document.getElementById('pin-screen');
-      if (!pinScreen || pinScreen.classList.contains('hidden')) return;
-      if (e.key >= '0' && e.key <= '9') pressKey(e.key);
-      else if (e.key === 'Backspace') deletePin();
-      else if (e.key === 'Escape') clearPin();
+function parseCookies(req) {
+    const out = {};
+    const header = req.headers.cookie || '';
+    if (!header) return out;
+    header.split(';').forEach(part => {
+        const idx = part.indexOf('=');
+        if (idx <= 0) return;
+        const k = part.slice(0, idx).trim();
+        const v = part.slice(idx + 1).trim();
+        if (k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+            try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+        }
     });
+    return out;
+}
 
-    initPin();
+function signSessionToken(payloadObj) {
+    const nonce = crypto.randomBytes(32).toString('hex');
+    const b64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const data = `${nonce}.${b64}`;
+    const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+    return `${data}.${sig}`;
+}
 
-    // TAB SWITCHING
-    function switchTab(tabId) {
-      const tabs = ['overview', 'users', 'hitpay', 'broadcast', 'system'];
-      tabs.forEach(t => {
-        document.getElementById('tab-' + t).classList.remove('active');
-        document.getElementById('btn-' + t).classList.remove('active');
-      });
-      document.getElementById('tab-' + tabId).classList.add('active');
-      document.getElementById('btn-' + tabId).classList.add('active');
+function verifySessionToken(token) {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [nonce, b64, sig] = parts;
+    if (!nonce || !b64 || !sig) return null;
+    const data = `${nonce}.${b64}`;
+    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+        const parsed = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+        if (!parsed || typeof parsed !== 'object') return null;
+        if (parsed.exp && Date.now() > parsed.exp) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
 
-      const titles = {
-        overview: 'Dashboard',
-        users: 'Users & Referrals',
-        hitpay: 'CHIP Asia Gateway',
-        broadcast: 'WhatsApp Broadcast',
-        system: 'System Telemetry'
-      };
-      document.getElementById('page-heading').innerText = titles[tabId] || 'Dashboard';
+function isHttpsRequest(req) {
+    return !!(req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https'));
+}
+
+function setSessionCookie(req, res, name, token, maxAgeSec) {
+    const parts = [
+        `${name}=${encodeURIComponent(token)}`,
+        'HttpOnly',
+        'SameSite=Strict',
+        'Path=/',
+        `Max-Age=${maxAgeSec}`
+    ];
+    if (isHttpsRequest(req)) parts.push('Secure');
+    res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req, res, name) {
+    const parts = [
+        `${name}=`,
+        'HttpOnly',
+        'SameSite=Strict',
+        'Path=/',
+        'Max-Age=0'
+    ];
+    if (isHttpsRequest(req)) parts.push('Secure');
+    res.append('Set-Cookie', parts.join('; '));
+}
+
+function getClientIp(req) {
+    return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
+
+function verifyCsrf(req, res, next) {
+    const xrw = String(req.get('X-Requested-With') || '');
+    if (xrw !== 'XMLHttpRequest') {
+        return res.status(403).json({ error: 'Permintaan ditolak (CSRF header tidak sah).' });
+    }
+    const host = String(req.headers.host || '').toLowerCase();
+    const origin = req.get('Origin') || '';
+    const referer = req.get('Referer') || '';
+    const checkHeader = origin || referer;
+    if (checkHeader && host) {
+        try {
+            const parsedHost = new URL(checkHeader).host.toLowerCase();
+            if (parsedHost !== host) {
+                return res.status(403).json({ error: 'Permintaan ditolak (Origin tidak sepadan).' });
+            }
+        } catch {
+            return res.status(403).json({ error: 'Permintaan ditolak (Origin tidak sah).' });
+        }
+    }
+    return next();
+}
+
+function verifyAdminCodeTimingSafe(inputCode) {
+    const a = crypto.createHash('sha256').update(String(inputCode || '').trim()).digest();
+    const b = crypto.createHash('sha256').update(String(ADMIN_PIN || '').trim()).digest();
+    return crypto.timingSafeEqual(a, b);
+}
+
+function detectMagicBytesMedia(filePath) {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(16);
+    try {
+        const bytesRead = fs.readSync(fd, buf, 0, 16, 0);
+        if (bytesRead < 8) return null;
+
+        // JPEG: FF D8 FF
+        if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+            return { mediaType: 'photo', isHeic: false, ext: '.jpg' };
+        }
+        // PNG: 89 50 4E 47
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+            return { mediaType: 'photo', isHeic: false, ext: '.png' };
+        }
+        // RIFF: WebP or AVI
+        if (buf.toString('ascii', 0, 4) === 'RIFF' && bytesRead >= 12) {
+            const riffType = buf.toString('ascii', 8, 12);
+            if (riffType === 'WEBP') return { mediaType: 'photo', isHeic: false, ext: '.webp' };
+            if (riffType === 'AVI ') return { mediaType: 'video', isHeic: false, ext: '.avi' };
+        }
+        // Matroska / WebM: 1A 45 DF A3
+        if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) {
+            return { mediaType: 'video', isHeic: false, ext: '.mkv' };
+        }
+        // ISO Base Media (MP4 / MOV / M4V / 3GP / HEIC / AVIF): bytes 4..7 == 'ftyp'
+        if (buf.toString('ascii', 4, 8) === 'ftyp' && bytesRead >= 12) {
+            const brand = buf.toString('ascii', 8, 12).toLowerCase();
+            if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+                return { mediaType: 'photo', isHeic: true, ext: '.heic' };
+            }
+            if (['avif', 'avis'].includes(brand)) {
+                return { mediaType: 'photo', isHeic: false, ext: '.avif' };
+            }
+            return { mediaType: 'video', isHeic: false, ext: '.mp4' };
+        }
+        return null;
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+const webUploadMulter = multer({
+    storage: multer.diskStorage({
+        destination: (req, file, cb) => cb(null, WEB_UPLOAD_DIR),
+        filename: (req, file, cb) => cb(null, crypto.randomUUID())
+    }),
+    limits: {
+        fileSize: 250 * 1024 * 1024,
+        files: 1
+    }
+});
+
+function buildWebUserProfile(phone) {
+    const users = loadUsers();
+    const u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone) || null;
+    if (u) normalizeUserTiers(u);
+    const isSuper = isSuperAdminSender(null, `${phone}@s.whatsapp.net`, u);
+    const isSub = hasWaAccess(u, isSuper) || hasTtAccess(u, isSuper) || isSuper;
+    const daily = u ? ensureDailyFreeUsage(u) : { date: getTodayMytDateString(), videos: 0, photos: 0 };
+    const expMs = u ? (u.waExpiredAt || u.expiredAt || null) : null;
+    return {
+        phone,
+        name: u?.name || phone,
+        isSubscribed: isSub,
+        isSuperAdmin: isSuper,
+        expiryDate: (isSub && expMs && !isSuper) ? new Date(expMs).toLocaleDateString('ms-MY') : (isSuper ? 'Tanpa Had (Superadmin)' : null),
+        freeRemaining: {
+            videos: isSub ? 999 : Math.max(0, 1 - (daily.videos || 0)),
+            photos: isSub ? 999 : Math.max(0, 1 - (daily.photos || 0))
+        },
+        webUploads: u?.webUploads || 0
+    };
+}
+
+async function verifyChipWebhookIntegrity(req, purchaseId) {
+    const pubKey = (process.env.CHIP_WEBHOOK_PUBLIC_KEY || '').trim();
+    const sigHeader = req.get('X-Signature') || req.get('x-signature') || '';
+    if (pubKey && sigHeader && req.rawBody) {
+        try {
+            const verifier = crypto.createVerify('RSA-SHA256');
+            verifier.update(req.rawBody);
+            verifier.end();
+            const isValidSig = verifier.verify(pubKey, sigHeader, 'base64');
+            if (!isValidSig) {
+                console.error('[CHIP Webhook Security] Tandatangan RSA-SHA256 tidak sah!');
+                return { verified: false, reason: 'invalid_signature' };
+            }
+        } catch (sigErr) {
+            console.error('[CHIP Webhook Security] Ralat pengesahan tandatangan:', sigErr.message);
+            return { verified: false, reason: 'signature_error' };
+        }
     }
 
-    // TELEMETRY STATE & POLLING
-    let currentData = null;
-    let currentUserFilter = 'all';
-    let currentPayFilter = 'all';
-    let currentUserSort = 'newest';
-    let broadcastTarget = 'all';
-    let hitpayView = 'payments';
-
-    async function fetchStats() {
-      try {
-        const res = await fetch('/api/stats');
-        if (!res.ok) return;
-        currentData = await res.json();
-        renderDashboard(currentData);
-      } catch (e) {
-        console.error('Stats poll error:', e);
-      }
+    if (!CHIP_API_KEY || !purchaseId) {
+        return { verified: false, reason: 'missing_api_key_or_id' };
     }
 
-    function renderDashboard(data) {
-      // Date & Header
-      const options = { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' };
-      document.getElementById('current-date').innerText = new Date().toLocaleDateString('en-GB', options);
-
-      // WhatsApp Status Badge
-      const waText = document.getElementById('wa-text');
-      const waDot = document.getElementById('wa-dot');
-      waText.innerText = data.waStatus || 'OFFLINE';
-      if (data.waStatus === 'ONLINE') {
-        waDot.style.background = '#C6FF00';
-        waDot.style.boxShadow = '0 0 8px #C6FF00';
-      } else if (data.waStatus === 'PAIRING') {
-        waDot.style.background = '#FFD600';
-        waDot.style.boxShadow = '0 0 8px #FFD600';
-      } else {
-        waDot.style.background = '#8E9387';
-        waDot.style.boxShadow = 'none';
-      }
-
-      // Hero Readiness Arc Gauge
-      const score = Math.max(0, Math.min(100, data.readinessScore || 95));
-      document.getElementById('gauge-score').textContent = score;
-      const offset = 235.6 * (1 - (score / 100));
-      document.getElementById('gauge-arc').style.strokeDashoffset = offset;
-
-      // 3-Column Bento Stats
-      const metricsObj = data.metrics || {};
-      const grossRevStr = data.grossRevenue || metricsObj.grossRevenue || metricsObj.revenueRM || '0.00';
-      const netRevStr = data.netRevenue || metricsObj.netRevenue || '0.00';
-      document.getElementById('stat-revenue').innerText = 'RM ' + grossRevStr;
-      const netRevEl = document.getElementById('stat-revenue-net');
-      if (netRevEl) netRevEl.innerText = 'Net RM ' + netRevStr;
-      document.getElementById('stat-users').innerText = metricsObj.activeUsersCount || '0';
-      document.getElementById('stat-media').innerText = metricsObj.totalMediaProcessed || '0';
-
-      // 7-Day Chart
-      render7DayChart(data.weeklyActivity || [0,0,0,0,0,0,0]);
-
-      // Railway Countdown
-      renderRailwayCountdown(data.railwayRenewDate);
-
-      // RAM
-      const ramPercent = Math.min(100, Math.round((data.ram.rssMB / data.ram.maxMB) * 100));
-      document.getElementById('ram-fill').style.width = ramPercent + '%';
-      document.getElementById('ram-text').innerText = data.ram.rssMB + ' MB / ' + data.ram.maxMB + ' MB';
-      document.getElementById('ram-percent').innerText = ramPercent + '%';
-
-      // System Tab
-      document.getElementById('sys-ram-fill').style.width = ramPercent + '%';
-      document.getElementById('sys-ram-rss').innerText = data.ram.rssMB + ' MB / ' + data.ram.maxMB + ' MB (' + ramPercent + '%)';
-      document.getElementById('sys-ram-heap').innerText = data.ram.heapUsedMB + ' MB / ' + data.ram.heapTotalMB + ' MB';
-      document.getElementById('sys-uptime').innerText = data.uptimeFormatted || '--';
-      document.getElementById('sys-cpu').innerText = data.cpu.cores + ' Cores • Load: ' + data.cpu.loadAvg;
-      document.getElementById('sys-queue').innerText = (data.queue.waiting || 0) + ' / ' + data.queue.max;
-      document.getElementById('sys-wa-num').innerText = '+' + (data.pairingNumber || data.adminNumber || '601157270564');
-
-      // Users, HitPay & Broadcast
-      renderUsers(data.users || []);
-      renderHitPaySection(data);
-      updateBroadcastTargetCount();
-      if (data.broadcastState && data.broadcastState.running) {
-        showBoxMessage('broadcast-status-box', 'Sending: ' + data.broadcastState.sent + ' sent, ' + data.broadcastState.failed + ' failed (of ' + data.broadcastState.total + ')', false);
-      }
-    }
-
-    function render7DayChart(values) {
-      if (!Array.isArray(values) || values.length === 0) values = [0, 0, 0, 0, 0, 0, 0];
-      const max = Math.max(...values, 5);
-      const points = [];
-      const shortLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-      const width = 380;
-      const height = 90;
-      const step = (width - 40) / 6;
-
-      values.forEach((v, i) => {
-        const x = 20 + (i * step);
-        const y = height - ((v / max) * 60) - 15;
-        points.push({ x, y, v });
-      });
-
-      let dLine = 'M ' + points[0].x + ' ' + points[0].y;
-      for (let i = 1; i < points.length; i++) {
-        const prev = points[i - 1];
-        const curr = points[i];
-        const cpX1 = prev.x + (curr.x - prev.x) / 2;
-        const cpX2 = cpX1;
-        dLine += ' C ' + cpX1 + ' ' + prev.y + ', ' + cpX2 + ' ' + curr.y + ', ' + curr.x + ' ' + curr.y;
-      }
-
-      const dArea = dLine + ' L ' + points[points.length - 1].x + ' 100 L ' + points[0].x + ' 100 Z';
-      document.getElementById('chart-line').setAttribute('d', dLine);
-      document.getElementById('chart-area').setAttribute('d', dArea);
-
-      let nodesHtml = '';
-      let labelsHtml = '';
-      points.forEach((p, i) => {
-        nodesHtml += '<circle cx="' + p.x + '" cy="' + p.y + '" r="3.5" fill="#C6FF00" style="filter: drop-shadow(0 0 4px #C6FF00);"/>';
-        labelsHtml += '<text x="' + p.x + '" y="105">' + (shortLabels[i] || '') + '</text>';
-      });
-      document.getElementById('chart-nodes').innerHTML = nodesHtml;
-      document.getElementById('chart-labels').innerHTML = labelsHtml;
-    }
-
-    function renderRailwayCountdown(dateStr) {
-      const elem = document.getElementById('railway-countdown');
-      if (!dateStr) {
-        elem.innerText = 'Active (Date not set)';
-        elem.style.color = '#C6FF00';
-        return;
-      }
-      const target = new Date(dateStr).getTime();
-      if (isNaN(target)) {
-        elem.innerText = 'Invalid date format';
-        elem.style.color = '#FF6B6B';
-        return;
-      }
-      const diff = target - Date.now();
-      if (diff <= 0) {
-        elem.innerText = 'Expired / Renewal Required';
-        elem.style.color = '#FF6B6B';
-      } else {
-        const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-        const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-        elem.innerText = days + ' Days ' + hours + ' Hours Left';
-        elem.style.color = '#C6FF00';
-      }
-    }
-
-    async function promptRailwayDate() {
-      const current = (currentData && currentData.railwayRenewDate) || '';
-      const input = prompt('Enter Railway subscription expiry date (Format: YYYY-MM-DD):', current);
-      if (input !== null) {
-        await postAction('setRailwayDate', { date: input.trim() });
-        fetchStats();
-      }
-    }
-
-    function showBoxMessage(boxId, msg, isError) {
-      const box = document.getElementById(boxId);
-      if (!box) return;
-      box.style.display = 'block';
-      box.style.borderColor = isError ? 'rgba(255, 107, 107, 0.45)' : 'rgba(198, 255, 0, 0.28)';
-      box.style.background = isError ? 'rgba(255, 75, 75, 0.12)' : 'rgba(198, 255, 0, 0.08)';
-      box.style.color = isError ? '#FF6B6B' : '#FFFFFF';
-      box.innerText = msg;
-    }
-
-    // REGISTER MEMBER & SYNC
-    function toggleRegisterForm(forceState) {
-      const card = document.getElementById('register-member-card');
-      if (!card) return;
-      const shouldShow = forceState !== undefined ? forceState : (card.style.display === 'none');
-      card.style.display = shouldShow ? 'block' : 'none';
-    }
-
-    async function submitRegisterMember() {
-      const nameEl = document.getElementById('reg-name');
-      const phoneEl = document.getElementById('reg-phone');
-      const tierEl = document.getElementById('reg-tier');
-      const monthsEl = document.getElementById('reg-months');
-      const refEl = document.getElementById('reg-refcode');
-      const btn = document.getElementById('reg-submit-btn');
-      const lbl = document.getElementById('reg-submit-label');
-
-      const name = (nameEl && nameEl.value || '').trim();
-      const phone = (phoneEl && phoneEl.value || '').trim();
-      const tier = (tierEl && tierEl.value) || 'WA';
-      const months = parseInt(monthsEl && monthsEl.value, 10) || 1;
-      const referralCode = (refEl && refEl.value || '').trim();
-
-      if (!phone || phone.replace(/[^0-9]/g, '').length < 8) {
-        showBoxMessage('users-sync-status', 'Please enter a valid WhatsApp phone number.', true);
-        return;
-      }
-
-      btn.disabled = true;
-      lbl.innerText = 'Registering...';
-      const res = await postAction('registerUser', { name, phone, tier, months, referralCode });
-      btn.disabled = false;
-      lbl.innerText = 'Activate & Save Member';
-
-      if (res && res.success) {
-        if (nameEl) nameEl.value = '';
-        if (phoneEl) phoneEl.value = '';
-        if (refEl) refEl.value = '';
-        toggleRegisterForm(false);
-        showBoxMessage('users-sync-status', res.message || 'Member registered successfully.', false);
-        fetchStats();
-      } else {
-        showBoxMessage('users-sync-status', (res && res.message) || 'Failed to register member.', true);
-      }
-    }
-
-    async function syncAllData(btnId, statusBoxId) {
-      const btn = document.getElementById(btnId);
-      const origText = btn ? btn.innerText : '';
-      if (btn) {
-        btn.disabled = true;
-        btn.innerText = 'Syncing...';
-      }
-      showBoxMessage(statusBoxId, 'Syncing HitPay payments, payouts & WhatsApp records...', false);
-      const res = await postAction('syncData');
-      if (btn) {
-        btn.disabled = false;
-        btn.innerText = origText || 'Sync';
-      }
-      if (res && res.success) {
-        showBoxMessage(statusBoxId, res.message || 'Sync completed.', false);
-        fetchStats();
-      } else {
-        showBoxMessage(statusBoxId, (res && res.message) || 'Sync failed.', true);
-      }
-    }
-
-    // USERS RENDERING & ACTIONS
-    function setUserFilter(filter) {
-      currentUserFilter = filter;
-      ['all', 'wa', 'tt', 'combo'].forEach(f => {
-        const el = document.getElementById('filter-' + f);
-        if (el) el.classList.toggle('active', f === filter);
-      });
-      if (currentData) renderUsers(currentData.users || []);
-    }
-
-    function setPayFilter(mode) {
-      currentPayFilter = mode;
-      ['all', 'paid', 'unpaid'].forEach(m => {
-        const el = document.getElementById('pay-filter-' + m);
-        if (el) el.classList.toggle('active', m === mode);
-      });
-      if (currentData) renderUsers(currentData.users || []);
-    }
-
-    function setUserSort(dir) {
-      currentUserSort = dir;
-      ['newest', 'oldest'].forEach(d => {
-        const el = document.getElementById('sort-' + d);
-        if (el) el.classList.toggle('active', d === dir);
-      });
-      if (currentData) renderUsers(currentData.users || []);
-    }
-
-    function renderUsers(users) {
-      const container = document.getElementById('users-list-container');
-      const query = (document.getElementById('user-search').value || '').toLowerCase().trim();
-
-      const waCount = users.filter(u => !!u.waActive).length;
-      const ttCount = users.filter(u => !!u.ttActive).length;
-      const comboCount = users.filter(u => !!u.waActive && !!u.ttActive).length;
-      const allBtn = document.getElementById('filter-all');
-      const waBtn = document.getElementById('filter-wa');
-      const ttBtn = document.getElementById('filter-tt');
-      const comboBtn = document.getElementById('filter-combo');
-      if (allBtn) allBtn.innerText = 'Semua (' + users.length + ')';
-      if (waBtn) waBtn.innerText = 'Subs WA (' + waCount + ')';
-      if (ttBtn) ttBtn.innerText = 'Subs TT (' + ttCount + ')';
-      if (comboBtn) comboBtn.innerText = 'Subs WA + TT (' + comboCount + ')';
-
-      const filtered = users.filter(u => {
-        const hasWa = !!u.waActive;
-        const hasTt = !!u.ttActive;
-        const matchesCat =
-          currentUserFilter === 'all' ||
-          (currentUserFilter === 'wa' && hasWa) ||
-          (currentUserFilter === 'tt' && hasTt) ||
-          (currentUserFilter === 'combo' && hasWa && hasTt);
-        if (!matchesCat) return false;
-
-        const isPaidUser = (u.totalPaid || 0) > 0 || hasWa || hasTt;
-        if (currentPayFilter === 'paid' && !isPaidUser) return false;
-        if (currentPayFilter === 'unpaid' && isPaidUser) return false;
-
-        return (u.name || '').toLowerCase().includes(query) ||
-               (u.realName || '').toLowerCase().includes(query) ||
-               (u.waName || '').toLowerCase().includes(query) ||
-               (u.phone || '').includes(query) ||
-               (u.refCode || '').toLowerCase().includes(query);
-      });
-
-      filtered.sort((a, b) => {
-        const ta = a.createdAt || 0;
-        const tb = b.createdAt || 0;
-        return currentUserSort === 'oldest' ? (ta - tb) : (tb - ta);
-      });
-
-      if (filtered.length === 0) {
-        container.innerHTML = '<div style="text-align: center; color: #8E9387; padding: 30px 0; font-size: 13px;">No members found.</div>';
-        return;
-      }
-
-      let html = '';
-      filtered.forEach(u => {
-        const hasWa = !!u.waActive;
-        const hasTt = !!u.ttActive;
-        const isAct = hasWa || hasTt || u.status === 'ACTIVE';
-        const tierBadge = (hasWa && hasTt)
-          ? 'WA + TT'
-          : (hasWa ? 'WA' : (hasTt ? 'TT' : (u.rawStatus === 'WAITING' ? 'WAITING' : (u.rawStatus === 'NEW' ? 'UNPAID' : 'EXPIRED'))));
-        const safePhone = escHtml(String(u.phone || ''));
-        const monthsNum = u.subscribedMonths || 0;
-        const monthsLabel = monthsNum > 0 ? (monthsNum + (monthsNum === 1 ? ' month' : ' months')) : 'None';
-        const daysLeftNum = u.daysLeft || 0;
-        const daysLeftLabel = isAct ? (daysLeftNum + (daysLeftNum === 1 ? ' day left' : ' days left')) : '0 days left';
-        const waSubHtml = (u.waName && String(u.waName).toLowerCase() !== String(u.name || '').toLowerCase())
-          ? '<div style="font-size: 11px; color: #8E9387; margin-top: 1px;">WA: ' + escHtml(u.waName) + '</div>'
-          : '';
-        const tierDetails =
-          'WA: <strong style="color: ' + (hasWa ? '#C6FF00' : '#8E9387') + ';">' + escHtml(u.waExpiredAtFormatted || 'None') + '</strong>' +
-          ' • TT: <strong style="color: ' + (hasTt ? '#C6FF00' : '#8E9387') + ';">' + escHtml(u.ttExpiredAtFormatted || 'None') + '</strong>';
-        const refByHtml = u.referredByName
-          ? '<div style="font-size: 11px; color: #8E9387;">Referred by: <strong style="color: #FFFFFF;">' + escHtml(u.referredByName) + '</strong>' + (u.referredByCode ? ' (' + escHtml(u.referredByCode) + ')' : '') + '</div>'
-          : '';
-        html +=
-          '<div class="user-card">' +
-            '<div class="user-card-header">' +
-              '<div>' +
-                '<div class="user-name">' + escHtml(u.name) + '</div>' +
-                waSubHtml +
-                '<div class="user-phone">' + escHtml(u.phone) + ' • Code: <strong style="color: #C6FF00;">' + escHtml(u.refCode) + '</strong></div>' +
-              '</div>' +
-              '<span class="user-badge ' + (isAct ? 'active' : 'expired') + '">' + tierBadge + '</span>' +
-            '</div>' +
-            '<div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #8E9387;">' +
-              '<span>Subscribed: <strong style="color: #FFFFFF;">' + escHtml(monthsLabel) + '</strong></span>' +
-              '<span style="color: ' + (isAct ? '#C6FF00' : '#FF6B6B') + '; font-weight: 700;">' + escHtml(daysLeftLabel) + '</span>' +
-            '</div>' +
-            '<div style="font-size: 11px; color: #8E9387;">' + tierDetails + '</div>' +
-            '<div style="font-size: 12px; color: #8E9387;">' +
-              'Expires: <strong style="color: #FFFFFF;">' + escHtml(u.expiredAtFormatted) + '</strong> • Referrals: <strong style="color: #C6FF00;">' + (u.paidReferrals || 0) + '/3</strong>' +
-            '</div>' +
-            refByHtml +
-            '<div class="user-actions">' +
-              '<button type="button" class="btn-action lime" data-action="extend" data-phone="' + safePhone + '" data-tier="WA" data-days="30">+30d WA</button>' +
-              '<button type="button" class="btn-action lime" data-action="extend" data-phone="' + safePhone + '" data-tier="TT" data-days="30">+30d TT</button>' +
-              '<button type="button" class="btn-action lime" data-action="extend" data-phone="' + safePhone + '" data-tier="COMBO" data-days="30">+30d Combo</button>' +
-              '<button type="button" class="btn-action danger" data-action="expire" data-phone="' + safePhone + '">Expire</button>' +
-            '</div>' +
-          '</div>';
-      });
-      container.innerHTML = html;
-    }
-
-    // BROADCAST FUNCTIONS
-    function setBroadcastTarget(target) {
-      broadcastTarget = target;
-      ['all', 'paid', 'unpaid'].forEach(t => {
-        const el = document.getElementById('bcast-target-' + t);
-        if (el) el.classList.toggle('active', t === target);
-      });
-      updateBroadcastTargetCount();
-    }
-
-    function getBroadcastRecipients() {
-      const users = (currentData && currentData.users) || [];
-      const adminNum = (currentData && currentData.adminNumber) || '';
-      return users.filter(u => {
-        if (!u.phone || u.phone === adminNum) return false;
-        if (broadcastTarget === 'paid') return u.status === 'ACTIVE';
-        if (broadcastTarget === 'unpaid') return u.status !== 'ACTIVE';
-        return true;
-      });
-    }
-
-    function updateBroadcastTargetCount() {
-      const pill = document.getElementById('broadcast-count-pill');
-      if (!pill) return;
-      const list = getBroadcastRecipients();
-      pill.innerText = list.length + (list.length === 1 ? ' Recipient' : ' Recipients');
-    }
-
-    function applyBroadcastTemplate(type) {
-      const box = document.getElementById('broadcast-message');
-      if (!box) return;
-      if (type === 'promo') {
-        box.value = 'Hai {name}, nikmati video & foto WhatsApp Status HD tanpa pecah dengan StatusClear! Balas *PAKEJ* untuk melanggan sekarang.';
-      } else if (type === 'reminder') {
-        box.value = 'Hai {name}, langganan StatusClear anda hampir tamat atau telah luput. Balas *1* untuk sambung 30 hari (RM11.99) secara automatik!';
-      } else if (type === 'info') {
-        box.value = 'Makluman StatusClear: Sistem telah dikemaskini untuk kelajuan pemprosesan 60 FPS yang lebih lancar. Hantar media anda sebagai Document untuk mula!';
-      }
-      box.focus();
-    }
-
-    async function sendBroadcastMessage() {
-      const msgEl = document.getElementById('broadcast-message');
-      const btn = document.getElementById('broadcast-send-btn');
-      const lbl = document.getElementById('broadcast-btn-label');
-      const text = (msgEl && msgEl.value || '').trim();
-      if (!text) {
-        showBoxMessage('broadcast-status-box', 'Please enter a broadcast message first.', true);
-        return;
-      }
-      const recipients = getBroadcastRecipients();
-      if (recipients.length === 0) {
-        showBoxMessage('broadcast-status-box', 'No recipients found in the selected target group.', true);
-        return;
-      }
-      const targetLabel = broadcastTarget === 'paid' ? 'Paid' : (broadcastTarget === 'unpaid' ? 'Unpaid' : 'All');
-      if (!confirm('Send broadcast message to ' + recipients.length + ' recipients (' + targetLabel + ')?')) {
-        return;
-      }
-
-      btn.disabled = true;
-      lbl.innerText = 'Sending...';
-      showBoxMessage('broadcast-status-box', 'Starting broadcast to ' + recipients.length + ' recipients...', false);
-
-      const res = await postAction('sendBroadcast', { target: broadcastTarget, message: text });
-      btn.disabled = false;
-      lbl.innerText = 'Send Broadcast Now';
-
-      if (res && res.success) {
-        showBoxMessage('broadcast-status-box', res.message || 'Broadcast sent successfully.', false);
-      } else {
-        showBoxMessage('broadcast-status-box', (res && res.message) || 'Failed to send broadcast.', true);
-      }
-      fetchStats();
-    }
-
-    document.getElementById('users-list-container').addEventListener('click', function (e) {
-      const btn = e.target.closest('button[data-action]');
-      if (!btn) return;
-      const act = btn.getAttribute('data-action');
-      const phone = btn.getAttribute('data-phone');
-      if (act === 'extend') {
-        const days = parseInt(btn.getAttribute('data-days'), 10) || 30;
-        const tier = btn.getAttribute('data-tier') || 'WA';
-        handleUserExtend(phone, days, tier);
-      } else if (act === 'expire') {
-        handleUserExpire(phone);
-      }
-    });
-
-    function filterUsers() {
-      if (currentData) renderUsers(currentData.users || []);
-    }
-
-    async function handleUserExtend(phone, days, tier) {
-      const planTier = tier || 'WA';
-      if (confirm('Add +' + days + ' days (' + planTier + ') to ' + phone + '?')) {
-        await postAction('extendUser', { phone, days, tier: planTier });
-        fetchStats();
-      }
-    }
-
-    async function handleUserExpire(phone) {
-      if (confirm('Expire subscription for ' + phone + ' immediately?')) {
-        await postAction('expireUser', { phone });
-        fetchStats();
-      }
-    }
-
-    // HITPAY PAYMENTS & PAYOUTS RENDERING
-    function setHitPayView(view) {
-      hitpayView = view;
-      const payBtn = document.getElementById('hp-tab-payments');
-      const outBtn = document.getElementById('hp-tab-payouts');
-      const payList = document.getElementById('transactions-container');
-      const outList = document.getElementById('payouts-container');
-      const heading = document.getElementById('hitpay-feed-heading');
-      if (payBtn) payBtn.classList.toggle('active', view === 'payments');
-      if (outBtn) outBtn.classList.toggle('active', view === 'payouts');
-      if (payList) payList.style.display = view === 'payments' ? 'block' : 'none';
-      if (outList) outList.style.display = view === 'payouts' ? 'block' : 'none';
-      if (heading) heading.innerText = view === 'payments' ? 'Successful Payments Received' : 'Transferred Bank Payouts';
-    }
-
-    function renderHitPaySection(data) {
-      const hp = data.hitpay || {};
-      const statusPill = document.getElementById('hitpay-status-pill');
-      const syncTimeEl = document.getElementById('hitpay-sync-time');
-      if (statusPill) {
-        statusPill.innerText = hp.configured ? ((data.hitpayEnv || 'LIVE').toUpperCase()) : 'NOT CONFIGURED';
-      }
-      if (syncTimeEl) {
-        syncTimeEl.innerText = hp.lastSyncedAt
-          ? 'Synced: ' + new Date(hp.lastSyncedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-          : (hp.configured ? 'Waiting for sync...' : 'Local records only');
-      }
-
-      const paymentsList = (hp.configured && Array.isArray(hp.payments) && hp.payments.length > 0)
-        ? hp.payments
-        : (data.transactions || []);
-      const payoutsList = Array.isArray(hp.payouts) ? hp.payouts : [];
-
-      const collectedStr = data.grossRevenue || (hp.totalCollectedRM != null ? hp.totalCollectedRM : (data.metrics.revenueRM || '0.00'));
-      const netStr = data.netRevenue || (hp.totalNetRM != null ? hp.totalNetRM : '0.00');
-      const feesStr = data.totalFees || '0.00';
-
-      const grossHeaderEl = document.getElementById('hitpay-gross-rev');
-      const netHeaderEl = document.getElementById('hitpay-net-rev');
-      const feesHeaderEl = document.getElementById('hitpay-total-fees');
-      if (grossHeaderEl) grossHeaderEl.innerText = 'RM ' + collectedStr;
-      if (netHeaderEl) netHeaderEl.innerText = 'RM ' + netStr;
-      if (feesHeaderEl) feesHeaderEl.innerText = 'RM ' + feesStr;
-
-      const collectedEl = document.getElementById('hitpay-total-collected');
-      const collectedMetaEl = document.getElementById('hitpay-collected-meta');
-      if (collectedEl) collectedEl.innerText = 'RM ' + collectedStr;
-      if (collectedMetaEl) {
-        collectedMetaEl.innerText = (hp.paymentsCount || paymentsList.length) + ' payments • Net RM ' + netStr;
-      }
-
-      const payoutEl = document.getElementById('hitpay-total-payout');
-      const payoutMetaEl = document.getElementById('hitpay-payout-meta');
-      if (payoutEl) payoutEl.innerText = 'RM ' + (hp.totalPaidOutRM || '0.00');
-      if (payoutMetaEl) {
-        const pendingVal = parseFloat(hp.totalPendingPayoutRM || '0');
-        payoutMetaEl.innerText = payoutsList.length + ' payouts' + (pendingVal > 0 ? (' • Pending RM ' + pendingVal.toFixed(2)) : '');
-      }
-
-      const payTabBtn = document.getElementById('hp-tab-payments');
-      const outTabBtn = document.getElementById('hp-tab-payouts');
-      if (payTabBtn) payTabBtn.innerText = 'Payments In (' + paymentsList.length + ')';
-      if (outTabBtn) outTabBtn.innerText = 'Bank Payouts (' + payoutsList.length + ')';
-
-      renderTransactions(paymentsList);
-      renderPayouts(payoutsList);
-    }
-
-    function renderTransactions(txs) {
-      const container = document.getElementById('transactions-container');
-      if (!txs || txs.length === 0) {
-        container.innerHTML = '<div style="text-align: center; color: #8E9387; padding: 24px 0; font-size: 12px;">No successful payments found yet.</div>';
-        return;
-      }
-      let html = '';
-      txs.slice(0, 50).forEach(t => {
-        const dateStr = new Date(t.timestamp).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-        const amtNum = parseFloat(t.amount);
-        const amtStr = Number.isFinite(amtNum) ? amtNum.toFixed(2) : '0.00';
-        const netLabel = t.netAmount != null ? (' • Net RM ' + escHtml(t.netAmount)) : '';
-        const invLabel = t.invoiceRef ? ('<strong style="color:#C6FF00;">' + escHtml(t.invoiceRef) + '</strong> • ') : '';
-        html +=
-          '<div class="tx-item">' +
-            '<div>' +
-              '<div class="tx-name">' + escHtml(t.buyerName || 'Customer') + '</div>' +
-              '<div class="tx-date">' + escHtml(t.buyerPhone || '-') + ' • ' + escHtml(dateStr) + '</div>' +
-              '<div class="tx-pkg">' + invLabel + escHtml(t.method || 'CHIP Asia') + netLabel + '</div>' +
-            '</div>' +
-            '<div>' +
-              '<div class="tx-amount">RM ' + amtStr + '</div>' +
-              '<div class="tx-pkg" style="text-align: right;">' + (t.packageDays ? ('+' + t.packageDays + ' Days') : escHtml(t.currency || 'MYR')) + '</div>' +
-            '</div>' +
-          '</div>';
-      });
-      container.innerHTML = html;
-    }
-
-    function renderPayouts(payouts) {
-      const container = document.getElementById('payouts-container');
-      if (!container) return;
-      if (!payouts || payouts.length === 0) {
-        container.innerHTML = '<div style="text-align: center; color: #8E9387; padding: 24px 0; font-size: 12px;">No bank payouts recorded yet.</div>';
-        return;
-      }
-      let html = '';
-      payouts.slice(0, 50).forEach(p => {
-        const dateStr = p.timestamp ? new Date(p.timestamp).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : (p.arrivalDate || '-');
-        const amtNum = parseFloat(p.amount);
-        const amtStr = Number.isFinite(amtNum) ? amtNum.toFixed(2) : '0.00';
-        const st = String(p.status || 'paid').toUpperCase();
-        const isPaid = st === 'PAID';
-        const bankLabel = escHtml(p.bankName || 'Bank Account') + (p.bankAccount ? (' (' + escHtml(p.bankAccount) + ')') : '');
-        html +=
-          '<div class="tx-item">' +
-            '<div>' +
-              '<div class="tx-name">' + bankLabel + '</div>' +
-              '<div class="tx-date">' + escHtml(dateStr) + ' • Ref: ' + escHtml(p.reference || '-') + '</div>' +
-            '</div>' +
-            '<div style="text-align: right;">' +
-              '<div class="tx-amount" style="color: ' + (isPaid ? '#C6FF00' : '#FFFFFF') + ';">RM ' + amtStr + '</div>' +
-              '<span class="user-badge ' + (isPaid ? 'active' : 'expired') + '" style="display: inline-block; margin-top: 4px;">' + escHtml(st) + '</span>' +
-            '</div>' +
-          '</div>';
-      });
-      container.innerHTML = html;
-    }
-
-    // ACTIONS API CALLER
-    async function postAction(action, payload = {}) {
-      try {
-        const res = await fetch('/api/action', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(Object.assign({ action }, payload))
+    try {
+        const resp = await fetch(`${CHIP_API_URL}${encodeURIComponent(String(purchaseId))}/`, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${CHIP_API_KEY}`,
+                'Accept': 'application/json'
+            }
         });
-        const data = await res.json();
-        return data;
-      } catch (err) {
-        alert('Action error: ' + err.message);
-      }
+        if (!resp.ok) {
+            console.error(`[CHIP Webhook Security] Semakan API CHIP gagal (${resp.status}) untuk ${purchaseId}`);
+            return { verified: false, reason: 'chip_api_error' };
+        }
+        const verifiedPurchase = await resp.json();
+        const apiStatus = String(verifiedPurchase.status || '').toLowerCase();
+        const apiTotal = Number(verifiedPurchase.purchase?.total ?? verifiedPurchase.payment?.amount ?? 0);
+        if (apiStatus !== 'paid' || apiTotal < 1199) {
+            console.error(`[CHIP Webhook Security] Status/jumlah tidak sah dari CHIP API: status=${apiStatus}, total=${apiTotal}`);
+            return { verified: false, reason: 'unpaid_or_underpaid' };
+        }
+        return { verified: true, purchase: verifiedPurchase };
+    } catch (err) {
+        console.error('[CHIP Webhook Security] Ralat rangkaian semakan CHIP API:', err.message);
+        return { verified: false, reason: 'network_error' };
     }
+}
 
-    async function triggerGC() {
-      const res = await postAction('triggerGC');
-      alert((res && res.message) ? res.message : 'Node.js garbage collection triggered.');
-      fetchStats();
-    }
-
-    // SERVICE WORKER REGISTRATION (PWA)
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
-
-    // Start Silent Polling every 5 seconds
-    fetchStats();
-    setInterval(fetchStats, 5000);
-  </script>
-</body>
-</html>
-`;
 
 // -------------------------------------------------------------
 // PELAYAN WEB RAILWAY & PENGENDALI WEBHOOK HITPAY
@@ -5082,793 +3767,686 @@ function startBackgroundBroadcast({ recipients, buildMessage, onComplete }) {
 function ensureHttpServer() {
     if (httpServer) return httpServer;
 
-    const server = http.createServer(async (req, res) => {
-        res.redirect = (statusCode, targetUrl) => {
-            res.writeHead(statusCode, {
-                'Location': targetUrl,
-                'Cache-Control': 'no-store'
-            });
-            res.end();
-        };
+    const app = express();
+    app.set('trust proxy', 1);
+    app.disable('x-powered-by');
 
-        const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-        const pathname = parsedUrl.pathname;
-
-        const isPaymentReturnGet = req.method === 'GET' && (
-            [
-                '/payment-success',
-                '/payment/success',
-                '/success',
-                '/payment-cancel',
-                '/payment/cancel',
-                '/cancel',
-                '/payment-failure',
-                '/payment/failure',
-                '/failure',
-                '/redirect',
-                '/webhook/chip',
-                '/webhook/hitpay'
-            ].includes(pathname) ||
-            (pathname === '/' && parsedUrl.searchParams.has('paid'))
+    // Global OWASP defensive HTTP headers
+    app.use((req, res, next) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         );
-
-        if (isPaymentReturnGet) {
-            const paidParam = parsedUrl.searchParams.get('paid');
-            const statusParam = (parsedUrl.searchParams.get('status') || '').toLowerCase();
-            const isCancelOrFail = /(cancel|fail)/i.test(pathname) ||
-                paidParam === '0' ||
-                /(cancel|fail|error)/i.test(statusParam);
-            return res.redirect(302, getWhatsAppReturnUrl(isCancelOrFail ? 'cancel' : 'success'));
-        }
-
-        // PWA MONITOR ROOT & /admin ROUTE
-        if (req.method === 'GET' && (pathname === '/' || pathname === '/admin')) {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(PWA_HTML);
-            return;
-        }
-
-        // PWA MANIFEST
-        if (req.method === 'GET' && pathname === '/manifest.json') {
-            res.writeHead(200, { 'Content-Type': 'application/manifest+json' });
-            res.end(JSON.stringify(PWA_MANIFEST));
-            return;
-        }
-
-        // SERVICE WORKER
-        if (req.method === 'GET' && pathname === '/sw.js') {
-            res.writeHead(200, { 'Content-Type': 'application/javascript' });
-            res.end(PWA_SW);
-            return;
-        }
-
-        // HEALTH CHECK
-        if (req.method === 'GET' && pathname === '/health') {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                status: 'ok',
-                bot: BOT_NAME,
-                uptime: Math.floor(process.uptime()),
-                chipConfigured: !!(CHIP_API_KEY && CHIP_BRAND_ID),
-                hitpayConfigured: !!HITPAY_API_KEY,
-                env: HITPAY_ENV,
-                webhookUrl: `${PUBLIC_BASE_URL}/webhook/chip`
-            }));
-            return;
-        }
-
-        // TELEMETRY API: GET /api/stats
-        if (req.method === 'GET' && pathname === '/api/stats') {
-            applyPendingUserMigrations();
-            const mem = process.memoryUsage();
-            const uptime = Math.floor(process.uptime());
-            const users = loadUsers();
-            const userList = Object.values(users).filter((u, i, arr) => arr.findIndex(x => x.phone === u.phone) === i);
-            const activeUsers = userList.filter(u => u.status === 'ACTIVE' && u.expiredAt && u.expiredAt > Date.now());
-            const stats = loadStats();
-            const cfg = loadConfig();
-            const hitpayData = await fetchHitPayDashboardData(false);
-
-            const rawHitpayPayments = (hitpayData.configured && hitpayData.payments && hitpayData.payments.length > 0)
-                ? hitpayData.payments
-                : (stats.transactions || []);
-
-            const hitpayPayments = rawHitpayPayments.map(tx => {
-                const fin = computeHitPayFeeAndNet(tx.amount, tx.feeAmount ?? tx.fees);
-                return {
-                    ...tx,
-                    buyerName: formatTitleCaseName(tx.buyerName, tx.buyerPhone),
-                    amount: fin.gross,
-                    feeAmount: fin.fee,
-                    netAmount: fin.net
-                };
-            });
-
-            let grossRevenue = 0;
-            let totalFees = 0;
-            let netRevenue = 0;
-            let todayRevenue = 0;
-            const todayIso = new Date().toLocaleDateString('en-CA');
-
-            hitpayPayments.forEach(tx => {
-                const amt = parseFloat(tx.amount) || 0;
-                const fee = parseFloat(tx.feeAmount) || 0;
-                const net = parseFloat(tx.netAmount) || 0;
-                if (tx.timestamp && new Date(tx.timestamp).toLocaleDateString('en-CA') === todayIso) {
-                    todayRevenue += amt;
-                }
-                if (!(hitpayData.configured && hitpayData.totalCollectedRM != null)) {
-                    grossRevenue += amt;
-                    totalFees += fee;
-                    netRevenue += net;
-                }
-            });
-
-            if (hitpayData.configured && hitpayData.totalCollectedRM != null) {
-                grossRevenue = parseFloat(hitpayData.totalCollectedRM) || 0;
-                if (hitpayData.totalNetRM != null && !isNaN(parseFloat(hitpayData.totalNetRM))) {
-                    netRevenue = parseFloat(hitpayData.totalNetRM) || 0;
-                    totalFees = Math.max(0, Number((grossRevenue - netRevenue).toFixed(2)));
-                } else if (hitpayPayments.length > 0) {
-                    const summedFees = hitpayPayments.reduce((s, t) => s + (parseFloat(t.feeAmount) || 0), 0);
-                    totalFees = Number(summedFees.toFixed(2));
-                    netRevenue = Math.max(0, Number((grossRevenue - totalFees).toFixed(2)));
-                } else {
-                    const est = computeHitPayFeeAndNet(grossRevenue);
-                    totalFees = est.feeNum;
-                    netRevenue = est.netNum;
-                }
-            } else if (hitpayPayments.length === 0) {
-                grossRevenue = activeUsers.length * 11.99;
-                const est = computeHitPayFeeAndNet(grossRevenue);
-                totalFees = est.feeNum;
-                netRevenue = est.netNum;
-            }
-            const totalRevenue = grossRevenue;
-
-            const now = new Date();
-            const dayOfWeek = (now.getDay() + 6) % 7;
-            const weeklyData = [0, 0, 0, 0, 0, 0, 0];
-            const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-            hitpayPayments.forEach(tx => {
-                if (tx.timestamp >= sevenDaysAgo) {
-                    const d = new Date(tx.timestamp);
-                    const dayIdx = (d.getDay() + 6) % 7;
-                    weeklyData[dayIdx] += 1;
-                }
-            });
-            if (weeklyData.every(v => v === 0)) {
-                weeklyData[dayOfWeek] = hitpayPayments.length || activeUsers.length || 3;
-            }
-
-            let waStatus = 'OFFLINE';
-            if (currentSock && currentSock.user) {
-                waStatus = 'ONLINE';
-            } else if (currentSock && !currentSock.user) {
-                waStatus = 'PAIRING';
-            }
-
-            const rssMB = mem.rss / (1024 * 1024);
-            const freeRamRatio = Math.max(0, Math.min(1, (384 - rssMB) / 384));
-            let readinessScore = (waStatus === 'ONLINE' ? 40 : (waStatus === 'PAIRING' ? 20 : 0))
-                + Math.floor(freeRamRatio * 40)
-                + (videoQueue.waitingLength < 10 ? 20 : 10);
-            readinessScore = Math.max(10, Math.min(100, readinessScore));
-
-            const txDaysByPhone = {};
-            const txPaidByPhone = {};
-            const realNameByPhone = {};
-            const seenTxIds = new Set();
-            [...(hitpayPayments || []), ...(stats.transactions || [])].forEach(tx => {
-                const txKey = tx.paymentId || `${tx.buyerPhone}_${tx.timestamp}_${tx.amount}`;
-                if (seenTxIds.has(txKey)) return;
-                seenTxIds.add(txKey);
-                if (tx.buyerPhone) {
-                    const p = normalizeIdentifier(tx.buyerPhone);
-                    txDaysByPhone[p] = (txDaysByPhone[p] || 0) + (parseInt(tx.packageDays, 10) || 30);
-                    txPaidByPhone[p] = (txPaidByPhone[p] || 0) + (parseFloat(tx.amount) || 0);
-                    if (!realNameByPhone[p] && tx.realName && !isGenericDisplayName(tx.realName)) {
-                        realNameByPhone[p] = formatTitleCaseName(tx.realName, p);
-                    }
-                }
-            });
-
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                botName: BOT_NAME,
-                hitpayEnv: HITPAY_ENV,
-                waStatus,
-                pairingNumber: process.env.PAIRING_NUMBER || '601157270564',
-                adminNumber: ADMIN_NUMBER,
-                readinessScore,
-                uptime,
-                uptimeFormatted: `${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m`,
-                grossRevenue: grossRevenue.toFixed(2),
-                netRevenue: netRevenue.toFixed(2),
-                totalFees: totalFees.toFixed(2),
-                todayRevenue: todayRevenue.toFixed(2),
-                ram: {
-                    rssMB: parseFloat(rssMB.toFixed(1)),
-                    heapUsedMB: parseFloat((mem.heapUsed / (1024 * 1024)).toFixed(1)),
-                    heapTotalMB: parseFloat((mem.heapTotal / (1024 * 1024)).toFixed(1)),
-                    maxMB: 384
-                },
-                cpu: {
-                    cores: os.cpus().length,
-                    model: os.cpus()[0]?.model || 'Cloud vCPU',
-                    loadAvg: os.loadavg ? os.loadavg()[0].toFixed(2) : '0.12'
-                },
-                queue: {
-                    active: !!videoQueue.activeJob,
-                    waiting: videoQueue.waitingLength,
-                    max: MAX_QUEUE_SIZE
-                },
-                metrics: {
-                    revenueRM: totalRevenue.toFixed(2),
-                    grossRevenue: grossRevenue.toFixed(2),
-                    netRevenue: netRevenue.toFixed(2),
-                    totalFees: totalFees.toFixed(2),
-                    todayRevenue: todayRevenue.toFixed(2),
-                    activeUsersCount: activeUsers.length,
-                    totalUsersCount: userList.length,
-                    videosProcessed: stats.videosProcessed || 0,
-                    imagesProcessed: stats.imagesProcessed || 0,
-                    totalMediaProcessed: (stats.videosProcessed || 0) + (stats.imagesProcessed || 0)
-                },
-                weeklyActivity: weeklyData,
-                railwayRenewDate: cfg.railwayRenewDate || '',
-                broadcastState,
-                hitpay: hitpayData,
-                transactions: hitpayPayments,
-                users: userList.map(u => {
-                    normalizeUserTiers(u);
-                    const nowTs = Date.now();
-                    const waActive = hasWaAccess(u, false);
-                    const ttActive = hasTtAccess(u, false);
-                    const isAct = waActive || ttActive;
-                    const maxExp = Math.max(waActive ? (u.waExpiredAt || 0) : 0, ttActive ? (u.ttExpiredAt || 0) : 0) || u.expiredAt;
-                    const daysLeft = isAct && maxExp ? Math.max(0, Math.ceil((maxExp - nowTs) / (1000 * 60 * 60 * 24))) : 0;
-                    const waDaysLeft = waActive ? Math.max(0, Math.ceil((u.waExpiredAt - nowTs) / (1000 * 60 * 60 * 24))) : 0;
-                    const ttDaysLeft = ttActive ? Math.max(0, Math.ceil((u.ttExpiredAt - nowTs) / (1000 * 60 * 60 * 24))) : 0;
-                    let subMonths = u.subscribedMonths || 0;
-                    if (!subMonths) {
-                        if (txDaysByPhone[u.phone]) {
-                            subMonths = Math.max(1, Math.round(txDaysByPhone[u.phone] / 30));
-                        } else if (u.expiredAt) {
-                            const regTime = u.registeredAt ? new Date(u.registeredAt).getTime() : null;
-                            if (regTime && u.expiredAt > regTime) {
-                                subMonths = Math.max(1, Math.round((u.expiredAt - regTime) / (30 * 24 * 60 * 60 * 1000)));
-                            } else if (daysLeft > 0) {
-                                subMonths = Math.max(1, Math.ceil(daysLeft / 30));
-                            } else {
-                                subMonths = 1;
-                            }
-                        }
-                    }
-                    const refUser = u.referredBy ? (users[u.referredBy] || userList.find(x => x.phone === u.referredBy)) : null;
-                    const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : 'None';
-                    const resolvedRealName = u.realName || realNameByPhone[u.phone] || null;
-                    const resolvedDisplayName = resolvedRealName || u.name;
-                    const resolvedWaName = (u.waName && u.waName.toLowerCase() !== resolvedDisplayName.toLowerCase())
-                        ? u.waName
-                        : ((resolvedRealName && u.name && u.name.toLowerCase() !== resolvedRealName.toLowerCase() && !isGenericDisplayName(u.name))
-                            ? u.name
-                            : null);
-                    return {
-                        phone: u.phone,
-                        name: resolvedDisplayName,
-                        realName: resolvedRealName,
-                        waName: resolvedWaName,
-                        createdAt: u.createdAt || Date.now(),
-                        totalPaid: Number((txPaidByPhone[u.phone] || 0).toFixed(2)),
-                        rawStatus: u.status || 'NEW',
-                        status: isAct ? 'ACTIVE' : 'EXPIRED',
-                        tier: (waActive && ttActive) ? 'COMBO' : (waActive ? 'WA' : (ttActive ? 'TT' : 'NONE')),
-                        waActive,
-                        ttActive,
-                        waExpiredAt: u.waExpiredAt || null,
-                        ttExpiredAt: u.ttExpiredAt || null,
-                        waExpiredAtFormatted: fmtDate(u.waExpiredAt),
-                        ttExpiredAtFormatted: fmtDate(u.ttExpiredAt),
-                        waDaysLeft,
-                        ttDaysLeft,
-                        preferredMode: u.preferredMode || 'WA',
-                        telegramLinked: !!u.telegramChatId,
-                        expiredAt: u.expiredAt,
-                        expiredAtFormatted: fmtDate(maxExp),
-                        daysLeft,
-                        subscribedMonths: subMonths,
-                        refCode: u.refCode || '-',
-                        referredBy: u.referredBy || null,
-                        referredByName: refUser ? refUser.name : (u.referredBy || null),
-                        referredByCode: u.referredByCode || (refUser ? refUser.refCode : null),
-                        paidReferrals: u.paidReferrals || 0,
-                        totalPaidReferrals: u.totalPaidReferrals || 0
-                    };
-                })
-            }));
-            return;
-        }
-
-        // TELEMETRY ACTIONS: POST /api/action
-        if (req.method === 'POST' && pathname === '/api/action') {
-            let chunks = [];
-            req.on('data', chunk => chunks.push(chunk));
-            req.on('end', async () => {
-                try {
-                    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-                    const action = body.action;
-
-                    if (action === 'registerUser') {
-                        const rawPhone = String(body.phone || '').trim();
-                        const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
-                        const name = formatTitleCaseName(body.name, targetPhone);
-                        const tier = ['WA', 'TT', 'COMBO'].includes(String(body.tier || '').toUpperCase())
-                            ? String(body.tier).toUpperCase()
-                            : 'WA';
-                        const months = Math.max(1, parseInt(body.months, 10) || 1);
-                        const days = months === 12 ? 365 : months * 30;
-                        const addMs = days * 24 * 60 * 60 * 1000;
-                        const refCodeInput = typeof body.referralCode === 'string' ? body.referralCode.trim().toUpperCase() : '';
-
-                        if (!targetPhone || targetPhone.length < 5) {
-                            res.writeHead(400, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: false, message: 'Invalid phone number.' }));
-                            return;
-                        }
-
-                        const users = loadUsers();
-                        let targetUser = users[targetPhone] || Object.values(users).find(u => u.phone === targetPhone);
-                        const now = Date.now();
-
-                        let matchedReferrer = null;
-                        if (refCodeInput) {
-                            matchedReferrer = Object.values(users).find(u => u.refCode && u.refCode.toUpperCase() === refCodeInput);
-                        }
-
-                        if (!targetUser) {
-                            targetUser = normalizeUserTiers({
-                                phone: targetPhone,
-                                name,
-                                status: 'ACTIVE',
-                                registeredAt: new Date().toISOString(),
-                                subscribedMonths: months,
-                                waExpiredAt: (tier === 'WA' || tier === 'COMBO') ? (now + addMs) : null,
-                                ttExpiredAt: (tier === 'TT' || tier === 'COMBO') ? (now + addMs) : null,
-                                preferredMode: tier === 'TT' ? 'TT' : 'WA',
-                                refCode: generateReferralCode(name, users),
-                                referredBy: matchedReferrer && matchedReferrer.phone !== targetPhone ? matchedReferrer.phone : null,
-                                referredByCode: matchedReferrer && matchedReferrer.phone !== targetPhone ? matchedReferrer.refCode : null,
-                                referralCredited: false,
-                                paidReferrals: 0,
-                                totalPaidReferrals: 0,
-                                refSentToExisting: true,
-                                reminded3Days: false,
-                                jid: null,
-                                altJid: null
-                            });
-                        } else {
-                            normalizeUserTiers(targetUser);
-                            if (name && name !== 'Member') targetUser.name = name;
-                            targetUser.registeredAt = targetUser.registeredAt || new Date().toISOString();
-                            targetUser.subscribedMonths = (targetUser.subscribedMonths || 0) + months;
-                            if (tier === 'WA' || tier === 'COMBO') {
-                                const waBase = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
-                                targetUser.waExpiredAt = waBase + addMs;
-                            }
-                            if (tier === 'TT' || tier === 'COMBO') {
-                                const ttBase = (targetUser.ttExpiredAt && targetUser.ttExpiredAt > now) ? targetUser.ttExpiredAt : now;
-                                targetUser.ttExpiredAt = ttBase + addMs;
-                            }
-                            if (tier === 'TT' && (!targetUser.waExpiredAt || targetUser.waExpiredAt <= now)) {
-                                targetUser.preferredMode = 'TT';
-                            }
-                            normalizeUserTiers(targetUser);
-                            targetUser.status = 'ACTIVE';
-                            targetUser.reminded3Days = false;
-                            targetUser.refSentToExisting = true;
-                            if (!targetUser.refCode) targetUser.refCode = generateReferralCode(targetUser.name, users);
-                            if (matchedReferrer && matchedReferrer.phone !== targetPhone && !targetUser.referredBy) {
-                                targetUser.referredBy = matchedReferrer.phone;
-                                targetUser.referredByCode = matchedReferrer.refCode;
-                            }
-                        }
-
-                        if (matchedReferrer && matchedReferrer.phone !== targetPhone && !targetUser.referralCredited) {
-                            normalizeUserTiers(matchedReferrer);
-                            targetUser.referralCredited = true;
-                            matchedReferrer.paidReferrals = (matchedReferrer.paidReferrals || 0) + 1;
-                            matchedReferrer.totalPaidReferrals = (matchedReferrer.totalPaidReferrals || 0) + 1;
-                            if (matchedReferrer.paidReferrals >= 3) {
-                                matchedReferrer.paidReferrals -= 3;
-                                const refBase = (matchedReferrer.waExpiredAt && matchedReferrer.waExpiredAt > now) ? matchedReferrer.waExpiredAt : now;
-                                matchedReferrer.waExpiredAt = refBase + (30 * 24 * 60 * 60 * 1000);
-                                normalizeUserTiers(matchedReferrer);
-                                matchedReferrer.status = 'ACTIVE';
-                            }
-                            users[matchedReferrer.phone] = matchedReferrer;
-                            if (matchedReferrer.lid) users[matchedReferrer.lid] = matchedReferrer;
-                        }
-
-                        if (!targetPhone.startsWith('tg_') && currentSock && currentSock.user) {
-                            try {
-                                const [waUser] = await currentSock.onWhatsApp(`${targetPhone}@s.whatsapp.net`);
-                                if (waUser && waUser.lid) {
-                                    const cleanLid = normalizeIdentifier(waUser.lid);
-                                    targetUser.lid = cleanLid;
-                                    users[cleanLid] = targetUser;
-                                }
-                            } catch {}
-                        }
-
-                        users[targetPhone] = targetUser;
-                        if (targetUser.lid) users[targetUser.lid] = targetUser;
-                        saveUsers(users);
-
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({
-                            success: true,
-                            message: `${targetUser.name} (${targetPhone}) activated (${tier}) for ${months} ${months === 1 ? 'month' : 'months'}.`
-                        }));
-                        return;
-                    }
-
-                    if (action === 'syncData') {
-                        applyPendingUserMigrations();
-                        const paySync = await syncHitPayPayments();
-                        const hpData = await fetchHitPayDashboardData(true);
-                        let lidUpdated = 0;
-                        if (currentSock && currentSock.user) {
-                            try { lidUpdated = await syncAllActiveLids(currentSock); } catch {}
-                        }
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({
-                            success: true,
-                            message: `Sync complete: ${paySync.activated || 0} new activations, ${hpData.paymentsCount || 0} HitPay payments, ${hpData.payoutsCount || 0} payouts, ${lidUpdated} LIDs synced.`
-                        }));
-                        return;
-                    }
-
-                    if (action === 'extendUser') {
-                        const rawPhone = String(body.phone || '').trim();
-                        const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
-                        const days = parseInt(body.days, 10) || 30;
-                        const tier = ['WA', 'TT', 'COMBO'].includes(String(body.tier || '').toUpperCase())
-                            ? String(body.tier).toUpperCase()
-                            : 'WA';
-                        const users = loadUsers();
-                        let targetUser = users[targetPhone] || Object.values(users).find(u => u.phone === targetPhone);
-                        if (targetUser) {
-                            normalizeUserTiers(targetUser);
-                            const now = Date.now();
-                            const addMs = days * 24 * 60 * 60 * 1000;
-                            if (tier === 'WA' || tier === 'COMBO') {
-                                const waBase = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
-                                targetUser.waExpiredAt = waBase + addMs;
-                            }
-                            if (tier === 'TT' || tier === 'COMBO') {
-                                const ttBase = (targetUser.ttExpiredAt && targetUser.ttExpiredAt > now) ? targetUser.ttExpiredAt : now;
-                                targetUser.ttExpiredAt = ttBase + addMs;
-                            }
-                            normalizeUserTiers(targetUser);
-                            targetUser.subscribedMonths = (targetUser.subscribedMonths || 0) + Math.max(1, Math.round(days / 30));
-                            targetUser.status = 'ACTIVE';
-                            targetUser.reminded3Days = false;
-                            if (targetUser.lid) users[targetUser.lid] = targetUser;
-                            if (targetUser.phone) users[targetUser.phone] = targetUser;
-                            saveUsers(users);
-                            res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: true, message: `Added +${days} days (${tier}).` }));
-                            return;
-                        }
-                        res.writeHead(404, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: false, message: 'User not found.' }));
-                        return;
-                    }
-
-                    if (action === 'expireUser') {
-                        const rawPhone = String(body.phone || '').trim();
-                        const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
-                        const users = loadUsers();
-                        let targetUser = users[targetPhone] || Object.values(users).find(u => u.phone === targetPhone);
-                        if (targetUser) {
-                            const pastTs = Date.now() - 1000;
-                            targetUser.waExpiredAt = pastTs;
-                            targetUser.ttExpiredAt = pastTs;
-                            targetUser.expiredAt = pastTs;
-                            targetUser.status = 'EXPIRED';
-                            if (targetUser.lid) users[targetUser.lid] = targetUser;
-                            if (targetUser.phone) users[targetUser.phone] = targetUser;
-                            saveUsers(users);
-                            res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: true, message: 'Membership expired.' }));
-                            return;
-                        }
-                        res.writeHead(404, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: false, message: 'User not found.' }));
-                        return;
-                    }
-
-                    if (action === 'triggerGC') {
-                        if (global.gc) {
-                            global.gc();
-                            res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: true, message: 'Garbage collection executed.' }));
-                            return;
-                        }
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: false, message: 'Node.js was not started with --expose-gc.' }));
-                        return;
-                    }
-
-                    if (action === 'setRailwayDate') {
-                        const cfg = loadConfig();
-                        cfg.railwayRenewDate = typeof body.date === 'string' ? body.date.trim() : '';
-                        saveConfig(cfg);
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: true, message: 'Railway expiry date updated.' }));
-                        return;
-                    }
-
-                    if (action === 'sendBroadcast') {
-                        const messageText = typeof body.message === 'string' ? body.message.trim() : '';
-                        const target = body.target || 'all';
-
-                        if (!messageText) {
-                            res.writeHead(400, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: false, message: 'Broadcast message cannot be empty.' }));
-                            return;
-                        }
-                        if ((!currentSock || !currentSock.user) && !TELEGRAM_BOT_TOKEN) {
-                            res.writeHead(400, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: false, message: 'WhatsApp bot is OFFLINE. Please connect WhatsApp first.' }));
-                            return;
-                        }
-                        if (broadcastState.running) {
-                            res.writeHead(409, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: false, message: 'Another broadcast is already running. Please wait.' }));
-                            return;
-                        }
-
-                        const users = loadUsers();
-                        const uniqueUsers = Object.values(users).filter((u, i, arr) => arr.findIndex(x => x.phone === u.phone) === i);
-                        const recipients = uniqueUsers.filter(u => {
-                            if (!u.phone || isAnyAdmin(u.phone, u.jid || '', false)) return false;
-                            const isPaid = hasAnyAccess(u, false);
-                            if (target === 'paid') return isPaid;
-                            if (target === 'unpaid') return !isPaid;
-                            return true;
-                        });
-
-                        if (recipients.length === 0) {
-                            res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ success: false, message: 'No recipients found in this category.' }));
-                            return;
-                        }
-
-                        startBackgroundBroadcast({
-                            recipients,
-                            buildMessage: (u) => messageText.replace(/\{(name|nama)\}/gi, u.name || 'Ahli'),
-                            onComplete: async (st) => {
-                                if (currentSock && currentSock.user) {
-                                    await notifyAdmins(
-                                        currentSock,
-                                        `✓ *Broadcast Selesai*\n\n• Berjaya: *${st.sent}/${st.total}*\n• Gagal: *${st.failed}*`
-                                    );
-                                }
-                            }
-                        });
-
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({
-                            success: true,
-                            queued: true,
-                            total: recipients.length,
-                            message: `Broadcast queued for ${recipients.length} recipients (30s interval per message).`
-                        }));
-                        return;
-                    }
-
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ success: false, message: 'Invalid action.' }));
-                } catch (e) {
-                    res.writeHead(500, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ success: false, error: e.message }));
-                }
-            });
-            return;
-        }
-
-        // CHIP ASIA WEBHOOK ENDPOINT
-        if (req.method === 'POST' && pathname === '/webhook/chip') {
-            let chunks = [];
-            req.on('data', chunk => chunks.push(chunk));
-            req.on('end', async () => {
-                let parsedBody = {};
-                try {
-                    parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-                } catch {}
-
-                const purchaseObj = parsedBody.data || parsedBody;
-                const eventType = String(parsedBody.event_type || parsedBody.event || '').toLowerCase();
-                const status = String(purchaseObj.status || '').toLowerCase();
-                const reference = String(purchaseObj.reference || purchaseObj.purchase?.metadata?.invoiceRef || '').trim();
-                const meta = purchaseObj.purchase?.metadata || purchaseObj.metadata || {};
-
-                if (eventType !== 'purchase.paid' && status !== 'paid') {
-                    res.writeHead(200, { 'Content-Type': 'text/plain' });
-                    res.end('Ignored event');
-                    return;
-                }
-
-                if (!reference.startsWith('CS-') && meta.app !== 'clear_status') {
-                    res.writeHead(200, { 'Content-Type': 'text/plain' });
-                    res.end('Ignored non-Clear-Status purchase');
-                    return;
-                }
-
-                const purchaseId = purchaseObj.id || parsedBody.id;
-                const processed = loadProcessedPayments();
-                if (purchaseId && processed.has(purchaseId)) {
-                    console.log(`[CHIP Webhook] Idempotensi: Transaksi ${purchaseId} (${reference}) sudah diproses.`);
-                    res.writeHead(200, { 'Content-Type': 'text/plain' });
-                    res.end('Already processed');
-                    return;
-                }
-
-                const phone = String(meta.phone || purchaseObj.client?.phone || '').trim();
-                const planType = String(meta.planType || 'WA').toUpperCase();
-                const days = parseInt(meta.days, 10) || 30;
-                const referralCode = String(meta.referralCode || '').trim().toUpperCase();
-                const invoiceRef = reference || String(meta.invoiceRef || '');
-                const totalCents = purchaseObj.purchase?.total ?? purchaseObj.payment?.amount ?? purchaseObj.amount ?? 0;
-                const grossAmount = Number(((Number(totalCents) || 0) / 100).toFixed(2));
-                const paymentMethod = String(
-                    purchaseObj.transaction_data?.payment_method ||
-                    purchaseObj.payment?.payment_method ||
-                    'CHIP Asia'
-                );
-
-                const rawExplicitFee = purchaseObj.payment?.fee_amount ?? purchaseObj.transaction_data?.fee_amount ?? purchaseObj.fee_amount ?? null;
-                let chipFee;
-                if (rawExplicitFee != null && !isNaN(Number(rawExplicitFee))) {
-                    chipFee = Number((Number(rawExplicitFee) / 100).toFixed(2));
-                } else if (/fpx/i.test(paymentMethod)) {
-                    chipFee = 1.00;
-                } else {
-                    chipFee = Number((grossAmount * 0.01).toFixed(2));
-                }
-
-                if (referralCode && phone) {
-                    const usersPre = loadUsers();
-                    const uKey = phone.startsWith('tg_') ? phone : normalizeIdentifier(phone);
-                    const uRec = usersPre[uKey] || Object.values(usersPre).find(u => u.phone === uKey);
-                    if (uRec && !uRec.referredBy) {
-                        const referrer = Object.values(usersPre).find(u => u.refCode && u.refCode.toUpperCase() === referralCode);
-                        if (referrer && referrer.phone !== uRec.phone) {
-                            uRec.referredBy = referrer.phone;
-                            uRec.referredByCode = referrer.refCode;
-                            saveUsers(usersPre);
-                        }
-                    }
-                }
-
-                console.log(`[CHIP Webhook] Bayaran berjaya ${invoiceRef} (${purchaseId}) | ${phone} | ${planType} | RM${grossAmount.toFixed(2)} (Fee RM${chipFee.toFixed(2)})`);
-                await processCompletedPayment({
-                    paymentId: purchaseId,
-                    referenceNumber: `${phone}|${planType}|${days}`,
-                    customerName: purchaseObj.client?.full_name || '',
-                    realName: purchaseObj.client?.full_name || '',
-                    paymentType: `CHIP Asia (${paymentMethod})`,
-                    amountPaid: grossAmount,
-                    feeAmount: chipFee,
-                    invoiceRef
-                });
-
-                res.writeHead(200, { 'Content-Type': 'text/plain' });
-                res.end('CHIP webhook processed');
-            });
-            return;
-        }
-
-        // HITPAY WEBHOOK ENDPOINT
-        if (req.method === 'POST' && pathname === '/webhook/hitpay') {
-            let chunks = [];
-            req.on('data', chunk => chunks.push(chunk));
-            req.on('end', async () => {
-                const rawBuffer = Buffer.concat(chunks);
-                const rawBody = rawBuffer.toString('utf8');
-                let parsedBody = {};
-
-                const contentType = (req.headers['content-type'] || '').toLowerCase();
-                if (contentType.includes('application/json')) {
-                    try { parsedBody = JSON.parse(rawBody); } catch {}
-                } else {
-                    try {
-                        const params = new URLSearchParams(rawBody);
-                        for (const [key, value] of params.entries()) {
-                            parsedBody[key] = value;
-                        }
-                    } catch {}
-                }
-
-                const data = parsedBody.data || parsedBody;
-                let paymentId = data.payment_id || data.id || parsedBody.payment_id || parsedBody.id;
-                let status = (data.status || parsedBody.status || '').toLowerCase();
-                let referenceNumber = data.reference_number || parsedBody.reference_number || '';
-                const paymentRequestId = data.payment_request_id || parsedBody.payment_request_id || paymentId;
-
-                console.log(`[HitPay Webhook] Menerima event: payment_id=${paymentId}, status=${status}, ref=${referenceNumber}, reqId=${paymentRequestId}`);
-
-                let isVerified = verifyHitPaySignature(rawBuffer, req.headers, parsedBody);
-
-                // Fallback Keselamatan: Semak terus ke HitPay API jika HMAC ragu-ragu
-                if (!isVerified && paymentRequestId && HITPAY_API_KEY) {
-                    try {
-                        console.log(`[HitPay Webhook Fallback] Mengesahkan status terus dengan pelayan HitPay API...`);
-                        const verifyRes = await fetch(`${HITPAY_API_URL}/${paymentRequestId}`, {
-                            method: 'GET',
-                            headers: {
-                                'X-BUSINESS-API-KEY': HITPAY_API_KEY,
-                                'Accept': 'application/json',
-                                'X-Requested-With': 'XMLHttpRequest'
-                            }
-                        });
-                        if (verifyRes.ok) {
-                            const verifyJson = await verifyRes.json();
-                            if ((verifyJson.status || '').toLowerCase() === 'completed') {
-                                isVerified = true;
-                                status = 'completed';
-                                if (!referenceNumber) referenceNumber = verifyJson.reference_number || '';
-                                if (!paymentId) paymentId = verifyJson.id || paymentRequestId;
-                                console.log(`[HitPay Webhook Fallback] Transaksi disahkan SAH oleh HitPay API!`);
-                            }
-                        }
-                    } catch (verifyErr) {
-                        console.error('[HitPay Webhook Fallback Error]:', verifyErr.message);
-                    }
-                }
-
-                if (!isVerified) {
-                    console.error('[HitPay Webhook] Tandatangan HMAC tidak sah dan semakan API gagal.');
-                    res.writeHead(401, { 'Content-Type': 'text/plain' });
-                    res.end('Invalid signature');
-                    return;
-                }
-
-                const processed = loadProcessedPayments();
-                if (paymentId && processed.has(paymentId)) {
-                    console.log(`[HitPay Webhook] Idempotensi: Transaksi ${paymentId} sudah diproses.`);
-                    res.writeHead(200, { 'Content-Type': 'text/plain' });
-                    res.end('Already processed');
-                    return;
-                }
-
-                if (status === 'completed' || status === 'succeeded' || (parsedBody.event_type && parsedBody.event_type.endsWith('.completed'))) {
-                    console.log(`[HitPay Webhook] Bayaran ${paymentId} berjaya disahkan! Memulakan pengaktifan...`);
-                    await processCompletedPayment({
-                        paymentId,
-                        referenceNumber,
-                        customerName: data.name || parsedBody.name || '',
-                        realName: data.buyer_name || data.customer_name || data.payer_name || parsedBody.buyer_name || parsedBody.customer_name || '',
-                        paymentType: data.payment_type || parsedBody.payment_type || (data.payment_methods && data.payment_methods[0]) || 'HitPay Online Gateway',
-                        amountPaid: data.amount || parsedBody.amount,
-                        feeAmount: data.fees ?? data.fee ?? parsedBody.fees ?? parsedBody.fee ?? null
-                    });
-                }
-
-                res.writeHead(200, { 'Content-Type': 'text/plain' });
-                res.end('Webhook received successfully');
-            });
-            return;
-        }
-
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Not Found');
+        next();
     });
 
+    // Strict body limits + preserve rawBody for webhook signature verification
+    app.use(express.json({
+        limit: '64kb',
+        verify: (req, res, buf) => { req.rawBody = buf; }
+    }));
+    app.use(express.urlencoded({
+        extended: false,
+        limit: '64kb',
+        verify: (req, res, buf) => { req.rawBody = buf; }
+    }));
+
+    // Prototype pollution guard
+    app.use((req, res, next) => {
+        if (req.body && typeof req.body === 'object') req.body = sanitizeObject(req.body);
+        if (req.query && typeof req.query === 'object') req.query = sanitizeObject(req.query);
+        next();
+    });
+
+    // Legacy WhatsApp payment return redirects
+    const paymentReturnPaths = [
+        '/payment-success', '/payment/success', '/success',
+        '/payment-cancel', '/payment/cancel', '/cancel',
+        '/payment-failure', '/payment/failure', '/failure',
+        '/redirect', '/webhook/chip', '/webhook/hitpay'
+    ];
+    app.get(paymentReturnPaths, (req, res) => {
+        const statusParam = String(req.query.status || '').toLowerCase();
+        const paidParam = String(req.query.paid || '');
+        const isCancelOrFail = /(cancel|fail)/i.test(req.path) || paidParam === '0' || /(cancel|fail|error)/i.test(statusParam);
+        return res.redirect(302, getWhatsAppReturnUrl(isCancelOrFail ? 'cancel' : 'success'));
+    });
+
+    // Public Front Web Portal (/)
+    app.get('/', (req, res) => {
+        if (req.query && Object.prototype.hasOwnProperty.call(req.query, 'paid')) {
+            const isCancel = String(req.query.paid) === '0';
+            return res.redirect(302, getWhatsAppReturnUrl(isCancel ? 'cancel' : 'success'));
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).type('html').send(FRONT_WEB_HTML);
+    });
+
+    // Dedicated Admin Panel (/admin)
+    app.get('/admin', (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).type('html').send(ADMIN_WEB_HTML);
+    });
+
+    // PWA Manifest, Service Worker & Health Check
+    app.get('/manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify(PWA_MANIFEST)));
+    app.get('/sw.js', (req, res) => res.type('application/javascript').send(PWA_SW));
+    app.get('/health', (req, res) => {
+        res.json({
+            status: 'ok',
+            bot: BOT_NAME,
+            uptime: Math.floor(process.uptime()),
+            botConnected: !!(currentSock && currentSock.user && waConnectionState.status === 'connected'),
+            chipConfigured: !!(CHIP_API_KEY && CHIP_BRAND_ID),
+            webhookUrl: `${PUBLIC_BASE_URL}/webhook/chip`
+        });
+    });
+
+    // ---------------------------------------------------------
+    // AUTH MIDDLEWARE (WEB USER & ADMIN)
+    // ---------------------------------------------------------
+    const requireWebAuth = (req, res, next) => {
+        const cookies = parseCookies(req);
+        const session = verifySessionToken(cookies[WEB_COOKIE_NAME]);
+        if (!session || session.role !== 'web' || !/^601[0-9]{8,9}$/.test(String(session.phone || ''))) {
+            return res.status(401).json({ error: 'Sesi tamat. Sila log masuk semula menggunakan WhatsApp OTP.' });
+        }
+        req.webUser = { phone: session.phone };
+        return next();
+    };
+
+    const requireAdminAuth = (req, res, next) => {
+        const cookies = parseCookies(req);
+        const session = verifySessionToken(cookies[ADMIN_COOKIE_NAME]);
+        if (!session || session.role !== 'admin') {
+            return res.status(401).json({ error: 'Akses admin diperlukan.' });
+        }
+        req.adminSession = session;
+        return next();
+    };
+
+    // ---------------------------------------------------------
+    // FRONT WEB API (/api/web/*)
+    // ---------------------------------------------------------
+    app.post('/api/web/request-otp', verifyCsrf, async (req, res) => {
+        try {
+            const ip = getClientIp(req);
+            const now = Date.now();
+            const recentIpReqs = (otpIpRateLimit.get(ip) || []).filter(ts => now - ts < 10 * 60 * 1000);
+            if (recentIpReqs.length >= 5) {
+                return res.status(429).json({ error: 'Terlalu banyak permintaan kod OTP. Sila cuba lagi selepas 10 minit.' });
+            }
+
+            const phone = normalizeMalaysianWebPhone(req.body?.phone);
+            if (!phone) {
+                return res.status(400).json({ error: 'Nombor WhatsApp Malaysia tidak sah. Contoh: 0123456789 atau 60123456789.' });
+            }
+
+            const existingOtp = webOtpStore.get(phone);
+            if (existingOtp && (now - existingOtp.lastSentAt) < 60 * 1000) {
+                const waitSec = Math.ceil((60 * 1000 - (now - existingOtp.lastSentAt)) / 1000);
+                return res.status(429).json({ error: `Sila tunggu ${waitSec} saat sebelum meminta kod baharu.` });
+            }
+
+            if (!currentSock || !currentSock.user) {
+                return res.status(503).json({ error: 'Bot WhatsApp sedang menyambung. Sila cuba sebentar lagi.' });
+            }
+
+            const otp = String(crypto.randomInt(100000, 1000000));
+            const targetJid = `${phone}@s.whatsapp.net`;
+            const otpMsg =
+                `🔐 *Kod Pengesahan Clear Status Web:* *${otp}*\n\n` +
+                `Masukkan kod ini di laman web untuk log masuk (sah selama 5 minit). Jangan kongsi kod ini dengan sesiapa.`;
+
+            await sendCachedMessage(currentSock, targetJid, { text: otpMsg });
+
+            recentIpReqs.push(now);
+            otpIpRateLimit.set(ip, recentIpReqs);
+            webOtpStore.set(phone, {
+                otp,
+                expiresAt: now + 5 * 60 * 1000,
+                lastSentAt: now,
+                attempts: 0
+            });
+
+            return res.json({ success: true, phone });
+        } catch (err) {
+            console.error('[Web OTP Request Error]:', err);
+            return res.status(500).json({ error: 'Gagal menghantar kod OTP ke WhatsApp. Pastikan nombor WhatsApp anda aktif.' });
+        }
+    });
+
+    app.post('/api/web/verify-otp', verifyCsrf, (req, res) => {
+        const phone = normalizeMalaysianWebPhone(req.body?.phone);
+        const otpInput = String(req.body?.otp || '').trim();
+        if (!phone || !/^[0-9]{6}$/.test(otpInput)) {
+            return res.status(400).json({ error: 'Format nombor telefon atau kod 6-digit tidak sah.' });
+        }
+
+        const record = webOtpStore.get(phone);
+        if (!record) {
+            return res.status(400).json({ error: 'Kod OTP tidak ditemui atau telah tamat tempoh. Sila minta kod baharu.' });
+        }
+        if (Date.now() > record.expiresAt) {
+            webOtpStore.delete(phone);
+            return res.status(400).json({ error: 'Kod OTP telah tamat tempoh (5 minit). Sila minta kod baharu.' });
+        }
+
+        const a = Buffer.from(otpInput, 'utf8');
+        const b = Buffer.from(record.otp, 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            record.attempts += 1;
+            if (record.attempts >= 5) {
+                webOtpStore.delete(phone);
+                return res.status(429).json({ error: 'Terlalu banyak percubaan salah. Kod OTP telah dibatalkan — sila minta kod baharu.' });
+            }
+            return res.status(400).json({ error: `Kod OTP tidak tepat. Baki percubaan: ${5 - record.attempts}.` });
+        }
+
+        webOtpStore.delete(phone);
+
+        // Upsert verified user into shared DATA_DIR database
+        const users = loadUsers();
+        let user = users[phone] || Object.values(users).find(u => u && u.phone === phone);
+        const nowIso = new Date().toISOString();
+        if (!user) {
+            user = normalizeUserTiers({
+                phone,
+                name: phone,
+                source: 'web',
+                status: 'NEW',
+                createdAt: Date.now(),
+                registeredAt: nowIso,
+                lastWebLoginAt: nowIso,
+                webUploads: 0,
+                expiredAt: null,
+                waExpiredAt: null,
+                ttExpiredAt: null,
+                subscriptionExpiry: null,
+                dailyFreeUsage: { date: getTodayMytDateString(), videos: 0, photos: 0 },
+                refCode: generateReferralCode(phone, users),
+                referredBy: null,
+                paidReferrals: 0,
+                totalPaidReferrals: 0,
+                refSentToExisting: false,
+                reminded3Days: false,
+                jid: `${phone}@s.whatsapp.net`,
+                altJid: null
+            });
+            users[phone] = user;
+        } else {
+            normalizeUserTiers(user);
+            if (!user.source) user.source = 'whatsapp';
+            if (!user.registeredAt) user.registeredAt = nowIso;
+            user.lastWebLoginAt = nowIso;
+            user.webUploads = user.webUploads || 0;
+            user.subscriptionExpiry = user.waExpiredAt || user.expiredAt || null;
+            if (!user.jid) user.jid = `${phone}@s.whatsapp.net`;
+            ensureDailyFreeUsage(user);
+        }
+        saveUsers(users);
+
+        const token = signSessionToken({
+            role: 'web',
+            phone,
+            exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+        });
+        setSessionCookie(req, res, WEB_COOKIE_NAME, token, 7 * 24 * 60 * 60);
+        return res.json({ success: true, user: buildWebUserProfile(phone) });
+    });
+
+    app.get('/api/web/me', requireWebAuth, (req, res) => {
+        return res.json({ success: true, user: buildWebUserProfile(req.webUser.phone) });
+    });
+
+    app.post('/api/web/logout', verifyCsrf, (req, res) => {
+        clearSessionCookie(req, res, WEB_COOKIE_NAME);
+        return res.json({ success: true });
+    });
+
+    app.post('/api/web/checkout', verifyCsrf, requireWebAuth, async (req, res) => {
+        try {
+            const phone = req.webUser.phone;
+            const users = loadUsers();
+            const u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone);
+            const checkout = await createChipCheckout({
+                userKey: phone,
+                phone,
+                formattedName: u?.name || 'Pelanggan Clear Status',
+                planType: 'WA',
+                planTitle: 'WhatsApp Status HD (30 Hari)',
+                amountRM: '11.99',
+                days: 30,
+                platform: 'web',
+                successRedirect: `${PUBLIC_BASE_URL}/?payment=success`,
+                cancelRedirect: `${PUBLIC_BASE_URL}/?payment=cancel`
+            });
+            return res.json({ success: true, checkoutUrl: checkout.checkout_url, invoiceRef: checkout.invoiceRef });
+        } catch (err) {
+            console.error('[Web Checkout Error]:', err);
+            return res.status(500).json({ error: err.message || 'Gagal menjana pautan bayaran CHIP In Asia.' });
+        }
+    });
+
+    app.post('/api/web/upload', verifyCsrf, requireWebAuth, (req, res) => {
+        webUploadMulter.single('media')(req, res, async (uploadErr) => {
+            if (uploadErr) {
+                const msg = uploadErr.code === 'LIMIT_FILE_SIZE'
+                    ? 'Saiz fail melebihi had maksimum 250MB.'
+                    : (uploadErr.message || 'Muat naik gagal.');
+                return res.status(400).json({ error: msg });
+            }
+            if (!req.file || !req.file.path) {
+                return res.status(400).json({ error: 'Sila pilih fail video atau gambar untuk dimuat naik.' });
+            }
+
+            const uploadedPath = req.file.path;
+            try {
+                const detected = detectMagicBytesMedia(uploadedPath);
+                if (!detected) {
+                    if (fs.existsSync(uploadedPath)) { try { fs.unlinkSync(uploadedPath); } catch {} }
+                    return res.status(400).json({ error: 'Jenis fail tidak disokong atau tidak sah. Sila muat naik fail video/gambar asli sahaja.' });
+                }
+
+                if (!currentSock || !currentSock.user) {
+                    if (fs.existsSync(uploadedPath)) { try { fs.unlinkSync(uploadedPath); } catch {} }
+                    return res.status(503).json({ error: 'Bot WhatsApp sedang menyambung. Sila cuba sebentar lagi.' });
+                }
+
+                const phone = req.webUser.phone;
+                const users = loadUsers();
+                const user = users[phone] || Object.values(users).find(u => u && u.phone === phone);
+                if (user) normalizeUserTiers(user);
+                const isSuper = isSuperAdminSender(null, `${phone}@s.whatsapp.net`, user);
+                const isPaidOrAdmin = hasWaAccess(user, isSuper) || hasTtAccess(user, isSuper) || isSuper;
+
+                if (!isPaidOrAdmin && user) {
+                    const daily = ensureDailyFreeUsage(user);
+                    if (detected.mediaType === 'photo' && daily.photos >= 1) {
+                        if (fs.existsSync(uploadedPath)) { try { fs.unlinkSync(uploadedPath); } catch {} }
+                        return res.status(403).json({ error: 'Kuota foto percuma hari ini (1/1) telah habis. Langgan RM11.99 / 30 Hari untuk akses tanpa had.' });
+                    }
+                    if (detected.mediaType === 'video' && daily.videos >= 1) {
+                        if (fs.existsSync(uploadedPath)) { try { fs.unlinkSync(uploadedPath); } catch {} }
+                        return res.status(403).json({ error: 'Kuota video percuma hari ini (1/1) telah habis. Langgan RM11.99 / 30 Hari untuk akses tanpa had.' });
+                    }
+                }
+
+                const requestedMode = String(req.body?.mode || 'WA').toUpperCase();
+                let safeMode = requestedMode === 'WASPLIT' ? 'WASPLIT' : 'WA';
+                if (isSuper && (requestedMode === 'TT' || requestedMode === 'TTHDR')) {
+                    safeMode = requestedMode;
+                }
+
+                const targetJid = user?.jid || `${phone}@s.whatsapp.net`;
+                const userQueueState = getUserMediaQueue(phone);
+                userQueueState.readyQueue.push({
+                    source: 'web',
+                    localFilePath: uploadedPath,
+                    msg: null,
+                    remoteJid: targetJid,
+                    senderJid: targetJid,
+                    userKey: phone,
+                    userPhone: phone,
+                    mediaType: detected.mediaType,
+                    mode: detected.mediaType === 'photo' ? 'PHOTO' : safeMode,
+                    isSuperAdmin: isSuper,
+                    isHeicJob: !!detected.isHeic,
+                    heicExt: detected.ext || '.heic',
+                    sizeMB: (req.file.size / (1024 * 1024)).toFixed(1),
+                    videoInputExt: detected.ext || '.mp4',
+                    sock: currentSock,
+                    queuedAt: Date.now()
+                });
+
+                processUserQueue(phone).catch(err => console.error('[Web processUserQueue Error]:', err));
+
+                return res.json({
+                    success: true,
+                    message: `Fail berjaya dimuat naik dan dimasukkan ke dalam giliran. Dokumen HD akan terus dihantar ke WhatsApp +${phone}.`,
+                    queuePosition: userQueueState.readyQueue.length
+                });
+            } catch (err) {
+                if (fs.existsSync(uploadedPath)) { try { fs.unlinkSync(uploadedPath); } catch {} }
+                console.error('[Web Upload Error]:', err);
+                return res.status(500).json({ error: 'Ralat semasa memproses fail muat naik.' });
+            }
+        });
+    });
+
+    // ---------------------------------------------------------
+    // ADMIN API (/api/admin/*)
+    // ---------------------------------------------------------
+    app.post('/api/admin/login', verifyCsrf, (req, res) => {
+        const ip = getClientIp(req);
+        const now = Date.now();
+        const attemptRec = adminLoginAttempts.get(ip) || { count: 0, lockedUntil: 0 };
+
+        if (attemptRec.lockedUntil && now < attemptRec.lockedUntil) {
+            const mins = Math.ceil((attemptRec.lockedUntil - now) / 60000);
+            return res.status(429).json({ error: `Terlalu banyak cubaan log masuk gagal. IP dikunci selama ${mins} minit.` });
+        }
+
+        const code = String(req.body?.code || '').trim();
+        if (!code || !verifyAdminCodeTimingSafe(code)) {
+            attemptRec.count += 1;
+            if (attemptRec.count >= 5) {
+                attemptRec.lockedUntil = now + 15 * 60 * 1000;
+                attemptRec.count = 0;
+                adminLoginAttempts.set(ip, attemptRec);
+                return res.status(429).json({ error: '5 cubaan gagal. Akses log masuk admin dikunci selama 15 minit.' });
+            }
+            adminLoginAttempts.set(ip, attemptRec);
+            return res.status(401).json({ error: `Kod Akses Admin tidak sah. Baki cubaan: ${5 - attemptRec.count}.` });
+        }
+
+        adminLoginAttempts.delete(ip);
+        const token = signSessionToken({
+            role: 'admin',
+            exp: now + 24 * 60 * 60 * 1000
+        });
+        setSessionCookie(req, res, ADMIN_COOKIE_NAME, token, 24 * 60 * 60);
+        return res.json({ success: true });
+    });
+
+    app.post('/api/admin/logout', verifyCsrf, (req, res) => {
+        clearSessionCookie(req, res, ADMIN_COOKIE_NAME);
+        return res.json({ success: true });
+    });
+
+    app.get('/api/admin/dashboard', requireAdminAuth, (req, res) => {
+        applyPendingUserMigrations();
+        const usersMap = loadUsers();
+        const uniqueUsers = Object.values(usersMap).filter((u, i, arr) => u && arr.findIndex(x => x && x.phone === u.phone) === i);
+        const now = Date.now();
+        const stats = loadStats();
+        const todayMYT = getTodayMytDateString();
+
+        let webUsersCount = 0;
+        let waUsersCount = 0;
+        let activeSubscribers = 0;
+
+        const formattedUsers = uniqueUsers.map(u => {
+            normalizeUserTiers(u);
+            const src = u.source === 'web' ? 'web' : 'whatsapp';
+            if (src === 'web') webUsersCount += 1; else waUsersCount += 1;
+            const isAct = hasWaAccess(u, false) || hasTtAccess(u, false);
+            if (isAct) activeSubscribers += 1;
+            const daily = ensureDailyFreeUsage(u);
+            const expMs = u.waExpiredAt || u.expiredAt || null;
+            return {
+                phone: u.phone,
+                name: u.name || u.phone,
+                source: src,
+                isActive: isAct,
+                expiryDate: (expMs && expMs > now) ? new Date(expMs).toLocaleDateString('ms-MY') : null,
+                dailyFreeUsage: { videos: daily.videos || 0, photos: daily.photos || 0 },
+                lastWebLoginAt: u.lastWebLoginAt || null,
+                webUploads: u.webUploads || 0
+            };
+        }).sort((a, b) => Number(b.isActive) - Number(a.isActive));
+
+        let queuedJobs = 0;
+        for (const st of userMediaQueues.values()) {
+            queuedJobs += (st.readyQueue?.length || 0) + (st.pendingModeItems?.length || 0);
+        }
+
+        const mem = process.memoryUsage();
+        const uptimeSec = Math.floor(process.uptime());
+        const hrs = Math.floor(uptimeSec / 3600);
+        const mins = Math.floor((uptimeSec % 3600) / 60);
+        const botConnected = !!(currentSock && currentSock.user && waConnectionState.status === 'connected');
+        const todayUploads = (stats.todayUploads && stats.todayUploads.date === todayMYT) ? stats.todayUploads.count : 0;
+
+        return res.json({
+            overview: {
+                totalUsers: uniqueUsers.length,
+                webUsers: webUsersCount,
+                whatsappUsers: waUsersCount,
+                activeSubscribers,
+                todayUploads,
+                queuedJobs,
+                botConnected,
+                botStatus: waConnectionState.status,
+                botPhone: waConnectionState.phone
+            },
+            users: formattedUsers,
+            recentUploads: Array.isArray(stats.recentUploads) ? stats.recentUploads.slice(0, 50) : [],
+            transactions: Array.isArray(stats.transactions) ? stats.transactions.slice(0, 50) : [],
+            system: {
+                botConnected,
+                botStatus: waConnectionState.status,
+                botPhone: waConnectionState.phone,
+                pairingCode: waConnectionState.pairingCode,
+                qr: waConnectionState.qr,
+                rssMB: (mem.rss / (1024 * 1024)).toFixed(1),
+                heapMB: (mem.heapUsed / (1024 * 1024)).toFixed(1),
+                uptimeText: `${hrs} jam ${mins} minit`,
+                chipConfigured: !!(CHIP_API_KEY && CHIP_BRAND_ID),
+                ffmpegBusy: globalFfmpegLock.busy,
+                queuedJobs
+            }
+        });
+    });
+
+    app.post('/api/admin/user-action', verifyCsrf, requireAdminAuth, (req, res) => {
+        const action = String(req.body?.action || '');
+        const rawPhone = String(req.body?.phone || '').trim();
+        const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
+        if (!targetPhone) {
+            return res.status(400).json({ error: 'Nombor telefon tidak sah.' });
+        }
+
+        const users = loadUsers();
+        const targetUser = users[targetPhone] || Object.values(users).find(u => u && (u.phone === targetPhone || u.lid === targetPhone));
+        if (!targetUser) {
+            return res.status(404).json({ error: 'Pengguna tidak ditemui.' });
+        }
+
+        if (action === 'activate30') {
+            normalizeUserTiers(targetUser);
+            const now = Date.now();
+            const base = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
+            targetUser.waExpiredAt = base + 30 * 24 * 60 * 60 * 1000;
+            targetUser.expiredAt = Math.max(targetUser.waExpiredAt, targetUser.ttExpiredAt || 0);
+            targetUser.subscriptionExpiry = targetUser.waExpiredAt;
+            targetUser.status = 'ACTIVE';
+            saveUsers(users);
+            return res.json({ success: true, message: `Langganan 30 hari diaktifkan untuk ${targetUser.phone}.` });
+        }
+
+        if (action === 'resetQuota') {
+            targetUser.dailyFreeUsage = { date: getTodayMytDateString(), videos: 0, photos: 0 };
+            saveUsers(users);
+            return res.json({ success: true, message: `Kuota percuma harian direset untuk ${targetUser.phone}.` });
+        }
+
+        if (action === 'deleteUser') {
+            for (const key of Object.keys(users)) {
+                if (users[key] === targetUser || users[key]?.phone === targetUser.phone) {
+                    delete users[key];
+                }
+            }
+            saveUsers(users);
+            return res.json({ success: true, message: `Pengguna ${targetUser.phone} berjaya dipadam.` });
+        }
+
+        return res.status(400).json({ error: 'Tindakan tidak dikenali.' });
+    });
+
+    app.post('/api/admin/system-action', verifyCsrf, requireAdminAuth, (req, res) => {
+        const action = String(req.body?.action || '');
+        if (action === 'triggerGC') {
+            if (global.gc) {
+                global.gc();
+                const mem = process.memoryUsage();
+                return res.json({ success: true, message: `GC selesai. RAM RSS semasa: ${(mem.rss / (1024 * 1024)).toFixed(1)} MB.` });
+            }
+            return res.json({ success: true, message: 'GC tidak tersedia (tiada --expose-gc).' });
+        }
+        return res.status(400).json({ error: 'Tindakan sistem tidak dikenali.' });
+    });
+
+    // ---------------------------------------------------------
+    // CHIP IN ASIA WEBHOOK (OWASP A08 INTEGRITY VERIFIED)
+    // ---------------------------------------------------------
+    app.post('/webhook/chip', async (req, res) => {
+        try {
+            const parsedBody = req.body || {};
+            const purchaseObj = parsedBody.data || parsedBody;
+            const eventType = String(parsedBody.event_type || parsedBody.event || '').toLowerCase();
+            const status = String(purchaseObj.status || '').toLowerCase();
+            const reference = String(purchaseObj.reference || purchaseObj.purchase?.metadata?.invoiceRef || '').trim();
+            const meta = purchaseObj.purchase?.metadata || purchaseObj.metadata || {};
+
+            if (eventType !== 'purchase.paid' && status !== 'paid') {
+                return res.status(200).type('text').send('Ignored event');
+            }
+            if (!reference.startsWith('CS-') && meta.app !== 'clear_status') {
+                return res.status(200).type('text').send('Ignored non-Clear-Status purchase');
+            }
+
+            const purchaseId = purchaseObj.id || parsedBody.id;
+            const processed = loadProcessedPayments();
+            if (purchaseId && processed.has(purchaseId)) {
+                console.log(`[CHIP Webhook] Idempotensi: Transaksi ${purchaseId} (${reference}) sudah diproses.`);
+                return res.status(200).type('text').send('Already processed');
+            }
+
+            // OWASP A08: Verify webhook authenticity directly against CHIP API (+ RSA signature if configured)
+            const integrity = await verifyChipWebhookIntegrity(req, purchaseId);
+            if (!integrity.verified) {
+                console.error(`[CHIP Webhook] Ditolak (${integrity.reason}) untuk purchaseId=${purchaseId}`);
+                return res.status(403).type('text').send('Webhook verification failed');
+            }
+
+            const verifiedObj = integrity.purchase || purchaseObj;
+            const verifiedMeta = verifiedObj.purchase?.metadata || verifiedObj.metadata || meta;
+            const phone = String(verifiedMeta.phone || verifiedObj.client?.phone || '').trim();
+            const planType = String(verifiedMeta.planType || 'WA').toUpperCase();
+            const days = parseInt(verifiedMeta.days, 10) || 30;
+            const referralCode = String(verifiedMeta.referralCode || '').trim().toUpperCase();
+            const invoiceRef = String(verifiedObj.reference || reference || verifiedMeta.invoiceRef || '');
+            const totalCents = verifiedObj.purchase?.total ?? verifiedObj.payment?.amount ?? 0;
+            const grossAmount = Number(((Number(totalCents) || 0) / 100).toFixed(2));
+            const paymentMethod = String(
+                verifiedObj.transaction_data?.payment_method ||
+                verifiedObj.payment?.payment_method ||
+                'CHIP Asia'
+            );
+
+            const rawExplicitFee = verifiedObj.payment?.fee_amount ?? verifiedObj.transaction_data?.fee_amount ?? verifiedObj.fee_amount ?? null;
+            let chipFee;
+            if (rawExplicitFee != null && !isNaN(Number(rawExplicitFee))) {
+                chipFee = Number((Number(rawExplicitFee) / 100).toFixed(2));
+            } else if (/fpx/i.test(paymentMethod)) {
+                chipFee = 1.00;
+            } else {
+                chipFee = Number((grossAmount * 0.01).toFixed(2));
+            }
+
+            if (referralCode && phone) {
+                const usersPre = loadUsers();
+                const uKey = phone.startsWith('tg_') ? phone : normalizeIdentifier(phone);
+                const uRec = usersPre[uKey] || Object.values(usersPre).find(u => u && u.phone === uKey);
+                if (uRec && !uRec.referredBy) {
+                    const referrer = Object.values(usersPre).find(u => u && u.refCode && u.refCode.toUpperCase() === referralCode);
+                    if (referrer && referrer.phone !== uRec.phone) {
+                        uRec.referredBy = referrer.phone;
+                        uRec.referredByCode = referrer.refCode;
+                        saveUsers(usersPre);
+                    }
+                }
+            }
+
+            console.log(`[CHIP Webhook] Bayaran disahkan ${invoiceRef} (${purchaseId}) | ${phone} | ${planType} | RM${grossAmount.toFixed(2)}`);
+            await processCompletedPayment({
+                paymentId: purchaseId,
+                referenceNumber: `${phone}|${planType}|${days}`,
+                customerName: verifiedObj.client?.full_name || '',
+                realName: verifiedObj.client?.full_name || '',
+                paymentType: `CHIP Asia (${paymentMethod})`,
+                amountPaid: grossAmount,
+                feeAmount: chipFee,
+                invoiceRef
+            });
+
+            return res.status(200).type('text').send('CHIP webhook processed');
+        } catch (err) {
+            console.error('[CHIP Webhook Error]:', err);
+            return res.status(500).type('text').send('Webhook error');
+        }
+    });
+
+    // ---------------------------------------------------------
+    // LEGACY HITPAY WEBHOOK
+    // ---------------------------------------------------------
+    app.post('/webhook/hitpay', async (req, res) => {
+        try {
+            const payload = req.body || {};
+            const paymentId = payload.payment_id;
+            const paymentRequestId = payload.payment_request_id;
+            const status = payload.status;
+            const referenceNumber = payload.reference_number;
+            const customerName = payload.buyer_name || payload.customer_name || '';
+            const paymentType = payload.payment_type || 'HitPay';
+            const amountPaid = payload.amount || '11.99';
+
+            if (status !== 'completed') {
+                return res.status(200).type('text').send('Ignored non-completed status');
+            }
+
+            let isVerified = verifyHitPayHmac(payload);
+            if (!isVerified && HITPAY_API_KEY && paymentRequestId) {
+                try {
+                    const verifyRes = await fetch(`${HITPAY_API_BASE}/payment-requests/${encodeURIComponent(paymentRequestId)}`, {
+                        method: 'GET',
+                        headers: { 'X-BUSINESS-API-KEY': HITPAY_API_KEY, 'X-Requested-With': 'XMLHttpRequest' }
+                    });
+                    if (verifyRes.ok) {
+                        const verifyData = await verifyRes.json();
+                        if (verifyData && (verifyData.status === 'completed' || (Array.isArray(verifyData.payments) && verifyData.payments.some(p => p.status === 'succeeded' || p.status === 'completed')))) {
+                            isVerified = true;
+                        }
+                    }
+                } catch {}
+            }
+
+            if (!isVerified) {
+                return res.status(401).type('text').send('Invalid HMAC signature');
+            }
+
+            const processed = loadProcessedPayments();
+            if (paymentId && processed.has(paymentId)) {
+                return res.status(200).type('text').send('Already processed');
+            }
+
+            await processCompletedPayment({
+                paymentId,
+                referenceNumber,
+                customerName,
+                realName: customerName,
+                paymentType,
+                amountPaid
+            });
+            return res.status(200).type('text').send('Webhook received successfully');
+        } catch (err) {
+            console.error('[HitPay Webhook Error]:', err);
+            return res.status(500).type('text').send('Webhook error');
+        }
+    });
+
+    app.use((req, res) => {
+        res.status(404).type('text').send('Not Found');
+    });
+
+    const server = http.createServer(app);
     server.listen(PORT, '0.0.0.0', () => {
-        console.log(`[Pelayan Web] Berjalan pada port ${PORT} (0.0.0.0) untuk Health Checks, PWA Monitor & HitPay Webhook.`);
+        console.log(`[Pelayan Web] Berjalan pada port ${PORT} (0.0.0.0) untuk Portal Pengguna (/), Panel Admin (/admin) & Webhook CHIP Asia.`);
     });
 
     httpServer = server;
@@ -5923,10 +4501,13 @@ async function startBot() {
         setTimeout(async () => {
             try {
                 const code = await sock.requestPairingCode(pairingNumber);
+                waConnectionState.pairingCode = code;
+                waConnectionState.status = 'pairing';
                 console.log(`\n=============================================`);
                 console.log(`🔑 Your WhatsApp 8-Digit Pairing Code: ${code}`);
                 console.log(`=============================================\n`);
             } catch (err) {
+                waConnectionState.lastError = err.message;
                 console.error('[Pairing Code Error]:', err);
             }
         }, 3000);
@@ -5935,12 +4516,18 @@ async function startBot() {
     sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
+        if (qr) {
+            waConnectionState.qr = qr;
+            waConnectionState.status = 'qr';
+        }
         if (qr && !pairingNumber) {
             console.log('\n[WhatsApp QR] Sila imbas kod QR di bawah:');
             qrcode.generate(qr, { small: true });
         }
 
         if (connection === 'close') {
+            waConnectionState.status = 'disconnected';
+            waConnectionState.lastError = lastDisconnect?.error?.message || null;
             if (isShuttingDown) {
                 console.log('[Sambungan Ditutup] Penutupan kemas (SIGTERM/SIGINT). Tidak menyambung semula.');
                 return;
@@ -5955,6 +4542,12 @@ async function startBot() {
                 console.log('Sesi log keluar dikesan. Sila padamkan auth_info dan log masuk semula.');
             }
         } else if (connection === 'open') {
+            waConnectionState.status = 'connected';
+            waConnectionState.qr = null;
+            waConnectionState.pairingCode = null;
+            waConnectionState.phone = sock.user?.id ? String(sock.user.id).split(':')[0] : pairingNumber;
+            waConnectionState.connectedAt = new Date().toISOString();
+            waConnectionState.lastError = null;
             console.log(`\n=================================================`);
             console.log(`🚀 ${BOT_NAME} bersambung secara rasmi ke WhatsApp!`);
             console.log(`=================================================\n`);

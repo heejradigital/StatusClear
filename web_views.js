@@ -1,0 +1,1381 @@
+'use strict';
+
+const SHARED_THEME_CSS = `
+  :root {
+    --bg: #0A0B08;
+    --surface: #141612;
+    --surface-2: #0F110D;
+    --border: rgba(198, 255, 0, 0.14);
+    --border-strong: rgba(198, 255, 0, 0.32);
+    --lime: #C6FF00;
+    --lime-soft: rgba(198, 255, 0, 0.12);
+    --text: #FFFFFF;
+    --muted: #8E9387;
+    --danger: #FF6B6B;
+    --danger-soft: rgba(255, 107, 107, 0.12);
+    --success: #4ADE80;
+    --radius-lg: 22px;
+    --radius-md: 16px;
+    --radius-sm: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    background-color: var(--bg);
+    background-image: radial-gradient(circle at 50% -8%, rgba(198, 255, 0, 0.18), transparent 52%);
+    background-attachment: fixed;
+    color: var(--text);
+    font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    min-height: 100vh;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  .shell {
+    width: 100%;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 20px 16px 64px;
+  }
+  .shell-narrow {
+    max-width: 560px;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 24px;
+    padding: 12px 16px;
+    background: rgba(20, 22, 18, 0.85);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    font-size: 16px;
+    letter-spacing: -0.02em;
+  }
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--lime);
+    box-shadow: 0 0 12px var(--lime);
+  }
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    background: var(--lime-soft);
+    color: var(--lime);
+    border: 1px solid var(--border-strong);
+  }
+  .pill-badge.muted {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+  .pill-badge.danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-color: rgba(255, 107, 107, 0.25);
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+  }
+  .card + .card { margin-top: 16px; }
+  .card-highlight {
+    border-color: var(--border-strong);
+    background: linear-gradient(180deg, rgba(198, 255, 0, 0.07) 0%, rgba(20, 22, 18, 0.98) 45%);
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--lime);
+    margin-bottom: 8px;
+  }
+  h1 {
+    font-size: clamp(26px, 5vw, 36px);
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.03em;
+  }
+  h2 {
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .field-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: #D5DAD0;
+    margin-bottom: 8px;
+  }
+  .input {
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--radius-sm);
+    padding: 13px 15px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    outline: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .input:focus {
+    border-color: var(--lime);
+    box-shadow: 0 0 0 3px rgba(198, 255, 0, 0.14);
+  }
+  .input::placeholder { color: #64695F; font-weight: 500; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: none;
+    border-radius: 999px;
+    padding: 13px 20px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: transform 0.12s ease, filter 0.2s ease, opacity 0.2s ease;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--lime);
+    color: #0A0B08;
+    box-shadow: 0 8px 24px rgba(198, 255, 0, 0.28);
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+  .btn-secondary {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .btn-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+  .btn-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border: 1px solid rgba(255, 107, 107, 0.25);
+  }
+  .btn-sm { padding: 8px 13px; font-size: 12px; }
+  .btn-full { width: 100%; }
+  .alert {
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    line-height: 1.45;
+    margin-top: 12px;
+    display: none;
+  }
+  .alert.show { display: block; }
+  .alert.info { background: var(--lime-soft); border: 1px solid var(--border-strong); color: #E8FFC2; }
+  .alert.error { background: var(--danger-soft); border: 1px solid rgba(255, 107, 107, 0.3); color: #FFD1D1; }
+  .alert.success { background: rgba(74, 222, 128, 0.12); border: 1px solid rgba(74, 222, 128, 0.3); color: #C9FCD9; }
+  .hidden { display: none !important; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  @media (min-width: 720px) {
+    .grid-2 { grid-template-columns: repeat(2, 1fr); }
+    .grid-3 { grid-template-columns: repeat(3, 1fr); }
+    .grid-4 { grid-template-columns: repeat(4, 1fr); }
+  }
+`;
+
+const FRONT_WEB_HTML = `<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Clear Status — Muat Naik HD Tanpa Pecah</title>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#0A0B08">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    ${SHARED_THEME_CSS}
+    .hero { text-align: center; padding: 8px 0 22px; }
+    .hero h1 { margin-top: 10px; }
+    .hero .sub { max-width: 540px; margin: 10px auto 0; }
+    .steps-grid { margin-top: 18px; }
+    .step-card {
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--lime-soft);
+      border: 1px solid var(--border-strong);
+      color: var(--lime);
+      font-size: 13px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 10px;
+    }
+    .step-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+    .step-desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .otp-input { letter-spacing: 0.35em; text-align: center; font-size: 22px; font-weight: 800; }
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      margin-bottom: 16px;
+    }
+    .status-meta { display: flex; flex-direction: column; gap: 6px; }
+    .status-phone { font-size: 15px; font-weight: 800; }
+    .status-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dropzone {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--surface-2);
+      padding: 28px 18px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .dropzone.dragover {
+      border-color: var(--lime);
+      background: rgba(198, 255, 0, 0.08);
+    }
+    .dropzone-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+    .dropzone-sub { font-size: 12px; color: var(--muted); }
+    .file-pill {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: rgba(198, 255, 0, 0.08);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .mode-picker {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .mode-option {
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      text-align: left;
+      cursor: pointer;
+      color: var(--text);
+      font-family: inherit;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .mode-option.active {
+      border-color: var(--lime);
+      background: rgba(198, 255, 0, 0.1);
+    }
+    .mode-option strong { display: block; font-size: 13px; margin-bottom: 3px; }
+    .mode-option span { font-size: 11px; color: var(--muted); line-height: 1.4; display: block; }
+    .price-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin: 12px 0 8px;
+    }
+    .price-amount { font-size: 34px; font-weight: 800; color: var(--lime); letter-spacing: -0.03em; }
+    .price-period { font-size: 14px; color: var(--muted); font-weight: 600; }
+    .feature-list { list-style: none; margin: 14px 0 18px; display: grid; gap: 8px; font-size: 13px; color: #D7DCD1; }
+    .feature-list li { display: flex; align-items: center; gap: 8px; }
+    .feature-check { color: var(--lime); font-weight: 800; }
+    .progress-wrap {
+      margin-top: 12px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      display: none;
+    }
+    .progress-wrap.show { display: block; }
+    .progress-bar { height: 100%; width: 0%; background: var(--lime); transition: width 0.2s ease; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Clear Status</span>
+      </div>
+      <span class="pill-badge">WhatsApp Status HD</span>
+    </header>
+
+    <div id="payment-banner" class="alert success" style="margin-bottom:16px;"></div>
+
+    <!-- LOGGED-OUT VIEW -->
+    <main id="logged-out-view">
+      <section class="hero">
+        <span class="pill-badge">60fps Lancar &bull; 2560px Tajam &bull; Tanpa Pecah</span>
+        <h1>Clear Status — Muat Naik HD Tanpa Pecah</h1>
+        <p class="sub">Muat naik video atau gambar asal anda di laman web ini, dan bot Clear Status akan memproses serta menghantar fail HD terus ke WhatsApp anda.</p>
+      </section>
+
+      <div class="grid-2">
+        <!-- 2-Step WhatsApp OTP Login Card -->
+        <section class="card" id="otp-login-card">
+          <div class="section-label">Log Masuk WhatsApp</div>
+          <h2>Sahkan Nombor WhatsApp Anda</h2>
+          <p class="sub" style="margin-top:6px;">Kami akan menghantar kod pengesahan 6-digit terus ke WhatsApp anda.</p>
+
+          <div id="otp-step-1" style="margin-top:16px;">
+            <label class="field-label" for="phone-input">Nombor WhatsApp (Malaysia)</label>
+            <input id="phone-input" class="input" type="tel" inputmode="numeric" autocomplete="tel" placeholder="Contoh: 0123456789 atau 60123456789">
+            <button id="request-otp-btn" class="btn btn-primary btn-full" style="margin-top:12px;" type="button">Hantar Kod 6-Digit ke WhatsApp</button>
+          </div>
+
+          <div id="otp-step-2" class="hidden" style="margin-top:16px;">
+            <label class="field-label" for="otp-input">Masukkan Kod 6-Digit dari WhatsApp</label>
+            <input id="otp-input" class="input otp-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000">
+            <button id="verify-otp-btn" class="btn btn-primary btn-full" style="margin-top:12px;" type="button">Sahkan &amp; Log Masuk</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; gap:8px;">
+              <button id="change-phone-btn" class="btn btn-secondary btn-sm" type="button">Tukar Nombor</button>
+              <button id="resend-otp-btn" class="btn btn-secondary btn-sm" type="button">Hantar Semula Kod</button>
+            </div>
+          </div>
+
+          <div id="otp-alert" class="alert"></div>
+        </section>
+
+        <!-- Featured RM11.99 Pricing Card -->
+        <section class="card card-highlight">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div class="section-label" style="margin:0;">Pelan Pilihan</div>
+            <span class="pill-badge">PILIHAN TERBAIK</span>
+          </div>
+          <h2 style="margin-top:8px;">WHATSAPP STATUS HD</h2>
+          <div class="price-row">
+            <span class="price-amount">RM11.99</span>
+            <span class="price-period">/ 30 Hari</span>
+          </div>
+          <p class="sub">Unlimited Video &amp; Photo HD (60fps lancar, 2560px tajam, auto-potong 60s, sokong .mov/.heic)</p>
+          <ul class="feature-list">
+            <li><span class="feature-check">&#10003;</span> Video 60fps lancar (1080p &amp; 4K CRF+VBV)</li>
+            <li><span class="feature-check">&#10003;</span> Gambar 2560px QHD+ tajam anti-mampatan</li>
+            <li><span class="feature-check">&#10003;</span> Auto-potong 60s HD (Part 1, 2, 3...)</li>
+            <li><span class="feature-check">&#10003;</span> Sokong fail .mov iPhone HDR &amp; .heic</li>
+          </ul>
+          <button id="logged-out-subscribe-btn" class="btn btn-primary btn-full" type="button">Langgan Sekarang — RM11.99</button>
+          <p class="sub" style="font-size:11px; margin-top:10px; text-align:center;">Percuma 1 video + 1 foto setiap hari selepas log masuk.</p>
+        </section>
+      </div>
+
+      <!-- 3-Step Explanation -->
+      <section class="card" style="margin-top:16px;">
+        <div class="section-label">Cara Guna</div>
+        <h2>3 Langkah Mudah</h2>
+        <div class="grid-3 steps-grid">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <div class="step-title">Log Masuk Guna Kod WhatsApp</div>
+            <div class="step-desc">Masukkan nombor WhatsApp anda dan sahkan kod 6-digit yang dihantar oleh bot.</div>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <div class="step-title">Upload Fail Asal di Web</div>
+            <div class="step-desc">Pilih video (.mp4/.mov) atau gambar (.jpg/.png/.heic) terus dari peranti anda tanpa dimampatkan.</div>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <div class="step-title">Bot Hantar Fail HD ke WhatsApp</div>
+            <div class="step-desc">Sistem memproses fail secara beratur dan terus menghantar dokumen HD ke WhatsApp anda.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- LOGGED-IN VIEW -->
+    <main id="logged-in-view" class="hidden">
+      <div class="status-bar">
+        <div class="status-meta">
+          <div class="status-phone" id="user-phone-display"></div>
+          <div id="user-badge-wrap"></div>
+        </div>
+        <div class="status-actions">
+          <button id="topbar-upgrade-btn" class="btn btn-primary btn-sm hidden" type="button">Upgrade RM11.99</button>
+          <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Log Keluar</button>
+        </div>
+      </div>
+
+      <!-- Direct Upload Box -->
+      <section class="card">
+        <div class="section-label">Portal Muat Naik Terus</div>
+        <h2>Muat Naik Video atau Gambar Asal</h2>
+        <p class="sub" style="margin-top:4px;">Fail anda akan diproses mengikut giliran dan dihantar sebagai dokumen HD terus ke WhatsApp anda.</p>
+
+        <input id="media-file-input" type="file" accept="video/*,image/*,.mov,.mp4,.m4v,.mkv,.heic,.heif,.webp" class="hidden">
+        <div id="dropzone" class="dropzone" style="margin-top:16px;">
+          <div class="dropzone-title">Klik atau seret fail video / gambar di sini</div>
+          <div class="dropzone-sub">Sokong MP4, MOV, MKV, JPG, PNG, WebP, HEIC &bull; Maksimum 250MB</div>
+        </div>
+
+        <div id="selected-file-pill" class="file-pill hidden">
+          <span id="selected-file-name" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+          <button id="clear-file-btn" class="btn btn-secondary btn-sm" type="button">Batal</button>
+        </div>
+
+        <div id="video-mode-section" class="hidden" style="margin-top:14px;">
+          <div class="field-label">Pilih Mod Pemprosesan Video</div>
+          <div class="mode-picker">
+            <button type="button" class="mode-option active" data-mode="WA">
+              <strong>WA — Video Penuh</strong>
+              <span>1 klip penuh 60fps HD untuk WhatsApp Status.</span>
+            </button>
+            <button type="button" class="mode-option" data-mode="WASPLIT">
+              <strong>WASPLIT — Auto-Potong 60s HD</strong>
+              <span>Potong automatik kepada Part 1, 2, 3... untuk video panjang.</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="upload-progress-wrap" class="progress-wrap">
+          <div id="upload-progress-bar" class="progress-bar"></div>
+        </div>
+
+        <button id="upload-submit-btn" class="btn btn-primary btn-full" style="margin-top:16px;" type="button" disabled>Proses &amp; Hantar ke WhatsApp Saya</button>
+        <div id="upload-alert" class="alert"></div>
+      </section>
+
+      <!-- RM11.99 Pricing Card below Upload Box -->
+      <section class="card card-highlight" id="logged-in-pricing-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div class="section-label" style="margin:0;">Langganan Unlimited</div>
+          <span class="pill-badge">CHIP IN ASIA</span>
+        </div>
+        <h2 style="margin-top:8px;">WHATSAPP STATUS HD — RM11.99 / 30 Hari</h2>
+        <p class="sub" style="margin-top:6px;">Unlimited Video &amp; Photo HD (60fps lancar, 2560px tajam, auto-potong 60s, sokong .mov/.heic). Pengaktifan automatik serta-merta selepas bayaran.</p>
+        <button id="logged-in-subscribe-btn" class="btn btn-primary btn-full" style="margin-top:16px;" type="button">Langgan Sekarang — RM11.99</button>
+        <div id="checkout-alert" class="alert"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      let currentUser = null;
+      let pendingPhone = '';
+      let selectedFile = null;
+      let selectedMode = 'WA';
+
+      const $ = (id) => document.getElementById(id);
+
+      function showAlert(el, msg, type) {
+        if (!el) return;
+        el.textContent = msg;
+        el.className = 'alert show ' + (type || 'info');
+      }
+      function hideAlert(el) {
+        if (!el) return;
+        el.textContent = '';
+        el.className = 'alert';
+      }
+
+      async function apiPost(url, body) {
+        const res = await fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify(body || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Permintaan gagal (' + res.status + ')');
+        return data;
+      }
+
+      function renderAuthState() {
+        const loggedOutEl = $('logged-out-view');
+        const loggedInEl = $('logged-in-view');
+        if (!currentUser) {
+          loggedOutEl.classList.remove('hidden');
+          loggedInEl.classList.add('hidden');
+          return;
+        }
+        loggedOutEl.classList.add('hidden');
+        loggedInEl.classList.remove('hidden');
+
+        $('user-phone-display').textContent = '+' + currentUser.phone;
+        const badgeWrap = $('user-badge-wrap');
+        badgeWrap.textContent = '';
+        const badge = document.createElement('span');
+        if (currentUser.isSubscribed) {
+          badge.className = 'pill-badge';
+          const expText = currentUser.expiryDate ? ' (Tamat: ' + currentUser.expiryDate + ')' : '';
+          badge.textContent = 'AKTIF UNLIMITED' + expText;
+          $('topbar-upgrade-btn').classList.add('hidden');
+        } else {
+          badge.className = 'pill-badge muted';
+          badge.textContent = 'AKAUN PERCUMA — Baki Hari Ini: ' + currentUser.freeRemaining.videos + ' Video, ' + currentUser.freeRemaining.photos + ' Photo';
+          $('topbar-upgrade-btn').classList.remove('hidden');
+        }
+        badgeWrap.appendChild(badge);
+      }
+
+      async function loadSession() {
+        try {
+          const res = await fetch('/api/web/me', { credentials: 'same-origin' });
+          if (res.ok) {
+            const data = await res.json();
+            currentUser = data.user || null;
+          } else {
+            currentUser = null;
+          }
+        } catch {
+          currentUser = null;
+        }
+        renderAuthState();
+      }
+
+      async function handleRequestOtp() {
+        const phoneVal = $('phone-input').value.trim();
+        const btn = $('request-otp-btn');
+        hideAlert($('otp-alert'));
+        btn.disabled = true;
+        try {
+          const res = await apiPost('/api/web/request-otp', { phone: phoneVal });
+          pendingPhone = res.phone;
+          $('otp-step-1').classList.add('hidden');
+          $('otp-step-2').classList.remove('hidden');
+          $('otp-input').value = '';
+          $('otp-input').focus();
+          showAlert($('otp-alert'), 'Kod 6-digit telah dihantar ke WhatsApp +' + res.phone + '. Sah selama 5 minit.', 'success');
+        } catch (err) {
+          showAlert($('otp-alert'), err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function handleVerifyOtp() {
+        const otpVal = $('otp-input').value.trim();
+        const btn = $('verify-otp-btn');
+        hideAlert($('otp-alert'));
+        btn.disabled = true;
+        try {
+          const res = await apiPost('/api/web/verify-otp', { phone: pendingPhone || $('phone-input').value.trim(), otp: otpVal });
+          currentUser = res.user;
+          renderAuthState();
+          hideAlert($('otp-alert'));
+        } catch (err) {
+          showAlert($('otp-alert'), err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function handleCheckout(btnEl, alertEl) {
+        if (!currentUser) {
+          $('phone-input').focus();
+          showAlert($('otp-alert'), 'Sila log masuk dengan nombor WhatsApp anda dahulu untuk melanggan RM11.99 / 30 Hari.', 'info');
+          $('otp-login-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        hideAlert(alertEl);
+        if (btnEl) btnEl.disabled = true;
+        try {
+          const res = await apiPost('/api/web/checkout', {});
+          if (res.checkoutUrl) {
+            window.location.href = res.checkoutUrl;
+          } else {
+            throw new Error('Pautan bayaran tidak ditemui.');
+          }
+        } catch (err) {
+          showAlert(alertEl || $('upload-alert'), err.message, 'error');
+        } finally {
+          if (btnEl) btnEl.disabled = false;
+        }
+      }
+
+      function setSelectedFile(file) {
+        selectedFile = file || null;
+        hideAlert($('upload-alert'));
+        if (!selectedFile) {
+          $('selected-file-pill').classList.add('hidden');
+          $('video-mode-section').classList.add('hidden');
+          $('upload-submit-btn').disabled = true;
+          $('media-file-input').value = '';
+          return;
+        }
+        const sizeMB = (selectedFile.size / (1024 * 1024)).toFixed(1);
+        $('selected-file-name').textContent = selectedFile.name + ' (' + sizeMB + ' MB)';
+        $('selected-file-pill').classList.remove('hidden');
+        const isVideo = (selectedFile.type && selectedFile.type.startsWith('video/')) || /\\.(mp4|mov|m4v|mkv|avi|webm|3gp)$/i.test(selectedFile.name);
+        if (isVideo) {
+          $('video-mode-section').classList.remove('hidden');
+        } else {
+          $('video-mode-section').classList.add('hidden');
+        }
+        $('upload-submit-btn').disabled = false;
+      }
+
+      async function handleUpload() {
+        if (!selectedFile) return;
+        const btn = $('upload-submit-btn');
+        const progWrap = $('upload-progress-wrap');
+        const progBar = $('upload-progress-bar');
+        hideAlert($('upload-alert'));
+        btn.disabled = true;
+        progWrap.classList.add('show');
+        progBar.style.width = '0%';
+
+        try {
+          const formData = new FormData();
+          formData.append('media', selectedFile);
+          formData.append('mode', selectedMode);
+
+          const result = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/web/upload', true);
+            xhr.withCredentials = true;
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+            xhr.upload.onprogress = (ev) => {
+              if (ev.lengthComputable) {
+                const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+                progBar.style.width = pct + '%';
+              }
+            };
+            xhr.onload = () => {
+              let data = {};
+              try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+              if (xhr.status >= 200 && xhr.status < 300) {
+                progBar.style.width = '100%';
+                resolve(data);
+              } else {
+                reject(new Error(data.error || 'Muat naik gagal (' + xhr.status + ')'));
+              }
+            };
+            xhr.onerror = () => reject(new Error('Ralat rangkaian semasa memuat naik fail.'));
+            xhr.send(formData);
+          });
+
+          showAlert($('upload-alert'), result.message || 'Fail diterima dan sedang diproses. Bot akan menghantar fail HD terus ke WhatsApp anda.', 'success');
+          setSelectedFile(null);
+          setTimeout(loadSession, 1500);
+        } catch (err) {
+          showAlert($('upload-alert'), err.message, 'error');
+          btn.disabled = false;
+        } finally {
+          setTimeout(() => { progWrap.classList.remove('show'); progBar.style.width = '0%'; }, 1200);
+        }
+      }
+
+      // Wire events
+      $('request-otp-btn').addEventListener('click', handleRequestOtp);
+      $('resend-otp-btn').addEventListener('click', handleRequestOtp);
+      $('verify-otp-btn').addEventListener('click', handleVerifyOtp);
+      $('change-phone-btn').addEventListener('click', () => {
+        $('otp-step-2').classList.add('hidden');
+        $('otp-step-1').classList.remove('hidden');
+        hideAlert($('otp-alert'));
+      });
+      $('phone-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleRequestOtp(); });
+      $('otp-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleVerifyOtp(); });
+
+      $('logged-out-subscribe-btn').addEventListener('click', () => handleCheckout($('logged-out-subscribe-btn'), $('otp-alert')));
+      $('topbar-upgrade-btn').addEventListener('click', () => handleCheckout($('topbar-upgrade-btn'), $('checkout-alert')));
+      $('logged-in-subscribe-btn').addEventListener('click', () => handleCheckout($('logged-in-subscribe-btn'), $('checkout-alert')));
+
+      $('logout-btn').addEventListener('click', async () => {
+        try { await apiPost('/api/web/logout', {}); } catch {}
+        currentUser = null;
+        setSelectedFile(null);
+        renderAuthState();
+      });
+
+      const dropzone = $('dropzone');
+      const fileInput = $('media-file-input');
+      dropzone.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', () => setSelectedFile(fileInput.files && fileInput.files[0]));
+      dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          setSelectedFile(e.dataTransfer.files[0]);
+        }
+      });
+      $('clear-file-btn').addEventListener('click', () => setSelectedFile(null));
+      $('upload-submit-btn').addEventListener('click', handleUpload);
+
+      document.querySelectorAll('.mode-option').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedMode = btn.getAttribute('data-mode') || 'WA';
+          document.querySelectorAll('.mode-option').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('payment') === 'success') {
+        showAlert($('payment-banner'), 'Bayaran berjaya diterima! Langganan WhatsApp Status HD (RM11.99 / 30 Hari) anda sedang diaktifkan.', 'success');
+      } else if (params.get('payment') === 'cancel') {
+        showAlert($('payment-banner'), 'Bayaran dibatalkan. Anda boleh mencuba semula bila-bila masa.', 'error');
+      }
+
+      loadSession();
+    })();
+  </script>
+</body>
+</html>`;
+
+const ADMIN_WEB_HTML = `<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Clear Status — Panel Admin</title>
+  <meta name="theme-color" content="#0A0B08">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    ${SHARED_THEME_CSS}
+    .login-wrap {
+      min-height: calc(100vh - 120px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .login-card { width: 100%; max-width: 420px; }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      margin-bottom: 18px;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab-btn {
+      flex: 1;
+      white-space: nowrap;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 10px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+    .tab-btn.active {
+      background: var(--lime);
+      color: #0A0B08;
+      box-shadow: 0 4px 16px rgba(198, 255, 0, 0.3);
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+    .stat-label { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+    .stat-val { font-size: 26px; font-weight: 800; color: var(--text); margin-top: 6px; letter-spacing: -0.02em; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .toolbar .input { flex: 1; min-width: 200px; padding: 10px 14px; font-size: 13px; }
+    .select-input {
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      outline: none;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); vertical-align: middle; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .action-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .kv-list { display: grid; gap: 10px; margin-top: 12px; }
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+    }
+    .kv-row span:first-child { color: var(--muted); }
+    .kv-row strong { color: var(--text); }
+    .code-box {
+      margin-top: 12px;
+      padding: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-family: monospace;
+      font-size: 13px;
+      word-break: break-all;
+      color: var(--lime);
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Clear Status Admin</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <a href="/" class="btn btn-secondary btn-sm">Portal Web</a>
+        <button id="admin-logout-btn" class="btn btn-danger btn-sm hidden" type="button">Log Keluar</button>
+      </div>
+    </header>
+
+    <!-- UNAUTHENTICATED ADMIN LOGIN -->
+    <main id="admin-login-view" class="login-wrap">
+      <section class="card login-card">
+        <div class="section-label">Akses Terhad</div>
+        <h2>Log Masuk Admin</h2>
+        <p class="sub" style="margin-top:6px;">Masukkan Kod Akses Admin untuk mengurus pengguna, kuota, transaksi CHIP Asia dan bot WhatsApp.</p>
+        <div style="margin-top:16px;">
+          <label class="field-label" for="admin-code-input">Kod Akses Admin</label>
+          <input id="admin-code-input" class="input" type="password" autocomplete="current-password" placeholder="Masukkan kod akses...">
+          <button id="admin-login-btn" class="btn btn-primary btn-full" style="margin-top:14px;" type="button">Log Masuk Panel Admin</button>
+        </div>
+        <div id="admin-login-alert" class="alert"></div>
+      </section>
+    </main>
+
+    <!-- AUTHENTICATED TABBED ADMIN PANEL -->
+    <main id="admin-panel-view" class="hidden">
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="overview" type="button">Ringkasan</button>
+        <button class="tab-btn" data-tab="users" type="button">Pengguna &amp; Web Login</button>
+        <button class="tab-btn" data-tab="activity" type="button">Log Upload &amp; Transaksi</button>
+        <button class="tab-btn" data-tab="system" type="button">Bot &amp; Sistem</button>
+      </nav>
+
+      <!-- TAB 1: RINGKASAN -->
+      <section id="tab-overview" class="tab-pane">
+        <div class="grid-4">
+          <div class="stat-card">
+            <div class="stat-label">Jumlah Pengguna</div>
+            <div class="stat-val" id="ov-total-users">0</div>
+            <div class="stat-sub" id="ov-user-breakdown">WA: 0 &bull; Web: 0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Langganan Aktif</div>
+            <div class="stat-val" id="ov-active-subs" style="color:var(--lime);">0</div>
+            <div class="stat-sub">Pelan RM11.99 / 30 Hari</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Muat Naik Hari Ini</div>
+            <div class="stat-val" id="ov-today-uploads">0</div>
+            <div class="stat-sub" id="ov-queue-info">Giliran aktif: 0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Status Bot WhatsApp</div>
+            <div class="stat-val" id="ov-bot-status" style="font-size:18px; margin-top:10px;">-</div>
+            <div class="stat-sub" id="ov-bot-phone">-</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PENGGUNA & WEB LOGIN -->
+      <section id="tab-users" class="tab-pane hidden">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div>
+              <div class="section-label" style="margin:0;">Pangkalan Data Bersama (DATA_DIR)</div>
+              <h2>Senarai Pengguna &amp; Web Login</h2>
+            </div>
+            <button id="refresh-users-btn" class="btn btn-secondary btn-sm" type="button">Muat Semula</button>
+          </div>
+          <div class="toolbar">
+            <input id="user-search-input" class="input" type="search" placeholder="Cari nombor telefon atau nama...">
+            <select id="user-source-filter" class="select-input">
+              <option value="all">Semua Sumber</option>
+              <option value="web">Web</option>
+              <option value="whatsapp">WhatsApp</option>
+            </select>
+            <select id="user-status-filter" class="select-input">
+              <option value="all">Semua Status</option>
+              <option value="active">Aktif</option>
+              <option value="free">Percuma</option>
+            </select>
+          </div>
+          <div id="users-alert" class="alert" style="margin-bottom:10px;"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Telefon</th>
+                  <th>Sumber</th>
+                  <th>Status</th>
+                  <th>Tamat Tempoh</th>
+                  <th>Kuota Percuma</th>
+                  <th>Log Masuk Web</th>
+                  <th>Tindakan</th>
+                </tr>
+              </thead>
+              <tbody id="users-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: LOG UPLOAD & TRANSAKSI -->
+      <section id="tab-activity" class="tab-pane hidden">
+        <div class="grid-2">
+          <div class="card">
+            <div class="section-label">Aktiviti Terkini</div>
+            <h2>Log Muat Naik (Web &amp; Bot)</h2>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Masa</th>
+                    <th>Telefon</th>
+                    <th>Sumber</th>
+                    <th>Jenis</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="uploads-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-label">CHIP In Asia</div>
+            <h2>Transaksi Bayaran Disahkan</h2>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tarikh</th>
+                    <th>Pelanggan</th>
+                    <th>Jumlah</th>
+                    <th>Kaedah</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: BOT & SISTEM -->
+      <section id="tab-system" class="tab-pane hidden">
+        <div class="card">
+          <div class="section-label">Kawalan Bot &amp; Pelayan</div>
+          <h2>Status WhatsApp &amp; Sistem</h2>
+          <div class="kv-list">
+            <div class="kv-row"><span>Status Sambungan Bot</span><strong id="sys-wa-status">-</strong></div>
+            <div class="kv-row"><span>Nombor Bot</span><strong id="sys-wa-phone">-</strong></div>
+            <div class="kv-row"><span>Memori Pelayan (RSS)</span><strong id="sys-ram">-</strong></div>
+            <div class="kv-row"><span>Masa Operasi (Uptime)</span><strong id="sys-uptime">-</strong></div>
+            <div class="kv-row"><span>CHIP In Asia</span><strong id="sys-chip">-</strong></div>
+            <div class="kv-row"><span>FFmpeg Lock / Giliran</span><strong id="sys-queue">-</strong></div>
+          </div>
+          <div id="sys-pairing-box" class="code-box hidden"></div>
+          <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px;">
+            <button id="btn-trigger-gc" class="btn btn-secondary btn-sm" type="button">Bersihkan Memori (GC)</button>
+            <button id="btn-refresh-sys" class="btn btn-primary btn-sm" type="button">Segar Semula Status</button>
+          </div>
+          <div id="sys-alert" class="alert"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      let cachedDashboard = null;
+      let activeTab = 'overview';
+
+      const $ = (id) => document.getElementById(id);
+
+      function showAlert(el, msg, type) {
+        if (!el) return;
+        el.textContent = msg;
+        el.className = 'alert show ' + (type || 'info');
+      }
+      function hideAlert(el) {
+        if (!el) return;
+        el.textContent = '';
+        el.className = 'alert';
+      }
+
+      async function apiPost(url, body) {
+        const res = await fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify(body || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Permintaan gagal (' + res.status + ')');
+        return data;
+      }
+
+      function setLoggedIn(isAuth) {
+        $('admin-login-view').classList.toggle('hidden', isAuth);
+        $('admin-panel-view').classList.toggle('hidden', !isAuth);
+        $('admin-logout-btn').classList.toggle('hidden', !isAuth);
+      }
+
+      function renderUsersTable() {
+        if (!cachedDashboard) return;
+        const tbody = $('users-table-body');
+        tbody.textContent = '';
+        const q = ($('user-search-input').value || '').trim().toLowerCase();
+        const srcFilter = $('user-source-filter').value;
+        const statusFilter = $('user-status-filter').value;
+
+        const filtered = (cachedDashboard.users || []).filter((u) => {
+          if (q && !(String(u.phone || '').toLowerCase().includes(q) || String(u.name || '').toLowerCase().includes(q))) return false;
+          if (srcFilter !== 'all' && u.source !== srcFilter) return false;
+          if (statusFilter === 'active' && !u.isActive) return false;
+          if (statusFilter === 'free' && u.isActive) return false;
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 7;
+          td.style.color = '#8E9387';
+          td.textContent = 'Tiada pengguna ditemui.';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        filtered.forEach((u) => {
+          const tr = document.createElement('tr');
+
+          const tdPhone = document.createElement('td');
+          const strongPhone = document.createElement('strong');
+          strongPhone.textContent = u.phone;
+          const smallName = document.createElement('div');
+          smallName.style.fontSize = '11px';
+          smallName.style.color = '#8E9387';
+          smallName.textContent = u.name || '-';
+          tdPhone.appendChild(strongPhone);
+          tdPhone.appendChild(smallName);
+
+          const tdSource = document.createElement('td');
+          const srcBadge = document.createElement('span');
+          srcBadge.className = 'pill-badge ' + (u.source === 'web' ? '' : 'muted');
+          srcBadge.textContent = u.source === 'web' ? 'Web' : 'WhatsApp';
+          tdSource.appendChild(srcBadge);
+
+          const tdStatus = document.createElement('td');
+          const stBadge = document.createElement('span');
+          stBadge.className = 'pill-badge ' + (u.isActive ? '' : 'muted');
+          stBadge.textContent = u.isActive ? 'Aktif' : 'Percuma';
+          tdStatus.appendChild(stBadge);
+
+          const tdExp = document.createElement('td');
+          tdExp.textContent = u.expiryDate || '-';
+
+          const tdQuota = document.createElement('td');
+          tdQuota.textContent = 'V: ' + (u.dailyFreeUsage?.videos || 0) + '/1 • P: ' + (u.dailyFreeUsage?.photos || 0) + '/1';
+
+          const tdWebLogin = document.createElement('td');
+          tdWebLogin.style.fontSize = '12px';
+          tdWebLogin.style.color = '#8E9387';
+          tdWebLogin.textContent = u.lastWebLoginAt ? new Date(u.lastWebLoginAt).toLocaleString('ms-MY') : '-';
+
+          const tdActions = document.createElement('td');
+          const grp = document.createElement('div');
+          grp.className = 'action-group';
+
+          const btnAct = document.createElement('button');
+          btnAct.type = 'button';
+          btnAct.className = 'btn btn-primary btn-sm';
+          btnAct.textContent = '+30 Hari';
+          btnAct.addEventListener('click', () => runUserAction('activate30', u.phone));
+
+          const btnReset = document.createElement('button');
+          btnReset.type = 'button';
+          btnReset.className = 'btn btn-secondary btn-sm';
+          btnReset.textContent = 'Reset Kuota';
+          btnReset.addEventListener('click', () => runUserAction('resetQuota', u.phone));
+
+          const btnDel = document.createElement('button');
+          btnDel.type = 'button';
+          btnDel.className = 'btn btn-danger btn-sm';
+          btnDel.textContent = 'Padam';
+          btnDel.addEventListener('click', () => {
+            if (confirm('Padam pengguna ' + u.phone + '?')) runUserAction('deleteUser', u.phone);
+          });
+
+          grp.appendChild(btnAct);
+          grp.appendChild(btnReset);
+          grp.appendChild(btnDel);
+          tdActions.appendChild(grp);
+
+          tr.appendChild(tdPhone);
+          tr.appendChild(tdSource);
+          tr.appendChild(tdStatus);
+          tr.appendChild(tdExp);
+          tr.appendChild(tdQuota);
+          tr.appendChild(tdWebLogin);
+          tr.appendChild(tdActions);
+          tbody.appendChild(tr);
+        });
+      }
+
+      function renderDashboard(data) {
+        cachedDashboard = data;
+        const ov = data.overview || {};
+        $('ov-total-users').textContent = String(ov.totalUsers || 0);
+        $('ov-user-breakdown').textContent = 'WA: ' + (ov.whatsappUsers || 0) + ' • Web: ' + (ov.webUsers || 0);
+        $('ov-active-subs').textContent = String(ov.activeSubscribers || 0);
+        $('ov-today-uploads').textContent = String(ov.todayUploads || 0);
+        $('ov-queue-info').textContent = 'Giliran aktif: ' + (ov.queuedJobs || 0);
+        $('ov-bot-status').textContent = ov.botConnected ? 'Bersambung' : (ov.botStatus || 'Terputus');
+        $('ov-bot-status').style.color = ov.botConnected ? '#C6FF00' : '#FF6B6B';
+        $('ov-bot-phone').textContent = ov.botPhone ? '+' + ov.botPhone : '-';
+
+        renderUsersTable();
+
+        // Uploads table
+        const upBody = $('uploads-table-body');
+        upBody.textContent = '';
+        const uploads = data.recentUploads || [];
+        if (uploads.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.style.color = '#8E9387';
+          td.textContent = 'Tiada rekod muat naik lagi.';
+          tr.appendChild(td);
+          upBody.appendChild(tr);
+        } else {
+          uploads.slice(0, 30).forEach((u) => {
+            const tr = document.createElement('tr');
+            [
+              u.timestamp ? new Date(u.timestamp).toLocaleString('ms-MY') : '-',
+              u.phone || '-',
+              u.source === 'web' ? 'Web' : 'WhatsApp',
+              (u.mediaType || '').toUpperCase() + ' (' + (u.mode || 'WA') + ')',
+              u.status || '-'
+            ].forEach((val) => {
+              const td = document.createElement('td');
+              td.textContent = val;
+              tr.appendChild(td);
+            });
+            upBody.appendChild(tr);
+          });
+        }
+
+        // Transactions table
+        const txBody = $('tx-table-body');
+        txBody.textContent = '';
+        const txs = data.transactions || [];
+        if (txs.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 4;
+          td.style.color = '#8E9387';
+          td.textContent = 'Tiada rekod transaksi.';
+          tr.appendChild(td);
+          txBody.appendChild(tr);
+        } else {
+          txs.slice(0, 30).forEach((t) => {
+            const tr = document.createElement('tr');
+            [
+              t.timestamp ? new Date(t.timestamp).toLocaleString('ms-MY') : '-',
+              (t.buyerName || '-') + ' (' + (t.buyerPhone || '-') + ')',
+              'RM' + Number(t.amount || 0).toFixed(2),
+              t.paymentType || 'CHIP Asia'
+            ].forEach((val) => {
+              const td = document.createElement('td');
+              td.textContent = val;
+              tr.appendChild(td);
+            });
+            txBody.appendChild(tr);
+          });
+        }
+
+        // System tab
+        const sys = data.system || {};
+        $('sys-wa-status').textContent = sys.botConnected ? 'Bersambung (Aktif)' : (sys.botStatus || 'Menyambung...');
+        $('sys-wa-phone').textContent = sys.botPhone ? '+' + sys.botPhone : '-';
+        $('sys-ram').textContent = (sys.rssMB || '0') + ' MB (Heap ' + (sys.heapMB || '0') + ' MB)';
+        $('sys-uptime').textContent = sys.uptimeText || '-';
+        $('sys-chip').textContent = sys.chipConfigured ? 'Dikonfigurasi (Aktif)' : 'Belum Dikonfigurasi';
+        $('sys-queue').textContent = (sys.ffmpegBusy ? 'Sedang Memproses' : 'Sedia') + ' (' + (sys.queuedJobs || 0) + ' dalam giliran)';
+
+        const pairBox = $('sys-pairing-box');
+        if (!sys.botConnected && (sys.pairingCode || sys.qr)) {
+          pairBox.classList.remove('hidden');
+          pairBox.textContent = sys.pairingCode
+            ? 'Kod Pautan WhatsApp (8-Digit): ' + sys.pairingCode
+            : 'QR String Aktif (Lihat log pelayan Railway untuk imbas): ' + sys.qr;
+        } else {
+          pairBox.classList.add('hidden');
+        }
+      }
+
+      async function loadAdminDashboard() {
+        try {
+          const res = await fetch('/api/admin/dashboard', { credentials: 'same-origin' });
+          if (res.status === 401) {
+            setLoggedIn(false);
+            return;
+          }
+          const data = await res.json();
+          setLoggedIn(true);
+          renderDashboard(data);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+
+      async function runUserAction(action, phone) {
+        hideAlert($('users-alert'));
+        try {
+          const res = await apiPost('/api/admin/user-action', { action, phone });
+          showAlert($('users-alert'), res.message || 'Tindakan berjaya.', 'success');
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('users-alert'), err.message, 'error');
+        }
+      }
+
+      $('admin-login-btn').addEventListener('click', async () => {
+        const code = $('admin-code-input').value;
+        hideAlert($('admin-login-alert'));
+        $('admin-login-btn').disabled = true;
+        try {
+          await apiPost('/api/admin/login', { code });
+          $('admin-code-input').value = '';
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('admin-login-alert'), err.message, 'error');
+        } finally {
+          $('admin-login-btn').disabled = false;
+        }
+      });
+      $('admin-code-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('admin-login-btn').click(); });
+
+      $('admin-logout-btn').addEventListener('click', async () => {
+        try { await apiPost('/api/admin/logout', {}); } catch {}
+        setLoggedIn(false);
+      });
+
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeTab = btn.getAttribute('data-tab') || 'overview';
+          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'tab-' + activeTab));
+        });
+      });
+
+      $('user-search-input').addEventListener('input', renderUsersTable);
+      $('user-source-filter').addEventListener('change', renderUsersTable);
+      $('user-status-filter').addEventListener('change', renderUsersTable);
+      $('refresh-users-btn').addEventListener('click', loadAdminDashboard);
+      $('btn-refresh-sys').addEventListener('click', loadAdminDashboard);
+
+      $('btn-trigger-gc').addEventListener('click', async () => {
+        hideAlert($('sys-alert'));
+        try {
+          const res = await apiPost('/api/admin/system-action', { action: 'triggerGC' });
+          showAlert($('sys-alert'), res.message || 'GC selesai.', 'success');
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('sys-alert'), err.message, 'error');
+        }
+      });
+
+      loadAdminDashboard();
+      setInterval(() => {
+        if (!$('admin-panel-view').classList.contains('hidden')) loadAdminDashboard();
+      }, 15000);
+    })();
+  </script>
+</body>
+</html>`;
+
+module.exports = {
+  FRONT_WEB_HTML,
+  ADMIN_WEB_HTML
+};
