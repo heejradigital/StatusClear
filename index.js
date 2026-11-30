@@ -5853,6 +5853,7 @@ async function startBot() {
                 const dailyUsageNow = (!isPaidOrAdmin && user) ? ensureDailyFreeUsage(user) : null;
                 const alreadyOverVideoQuota = !!(dailyUsageNow && dailyUsageNow.videos >= 1);
 
+                const resolvedMode = explicitCaptionMode || userQueueState.activeBatchMode || user?.preferredMode || 'WA';
                 const videoJob = {
                     msg,
                     remoteJid,
@@ -5860,7 +5861,7 @@ async function startBot() {
                     userKey: userQueueKey,
                     userPhone: user?.phone || phone || null,
                     mediaType: 'video',
-                    mode: null,
+                    mode: (resolvedMode === 'TTHDR' || resolvedMode === 'TT' || resolvedMode === 'WASPLIT') ? resolvedMode : 'WA',
                     isSuperAdmin,
                     sizeMB,
                     videoInputExt,
@@ -5868,54 +5869,17 @@ async function startBot() {
                     queuedAt: Date.now()
                 };
 
-                if (userQueueState.isProcessing || userQueueState.readyQueue.length > 0 || explicitCaptionMode || alreadyOverVideoQuota) {
-                    const resolvedMode = explicitCaptionMode || userQueueState.activeBatchMode || user?.preferredMode || 'WA';
-                    videoJob.mode = (resolvedMode === 'TTHDR' || resolvedMode === 'TT' || resolvedMode === 'WASPLIT') ? resolvedMode : 'WA';
-                    userQueueState.readyQueue.push(videoJob);
+                userQueueState.readyQueue.push(videoJob);
 
-                    const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
-                    if (!alreadyOverVideoQuota && (userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {
-                        userQueueState.queueWarned = true;
-                        try {
-                            await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
-                        } catch {}
-                    }
-
-                    processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Video Error]:', err));
-                } else {
-                    userQueueState.pendingModeItems.push(videoJob);
-
-                    if (!userQueueState.batchPromptSent) {
-                        userQueueState.batchPromptSent = true;
-                        if (isSuperAdminSender(msg, senderJid, user)) {
-                            await sendHumanReply(sock, remoteJid, {
-                                text:
-                                    `*PILIH MOD PEMPROSESAN VIDEO (SUPERADMIN)*\n\n` +
-                                    `Balas nombor atau kod mod di bawah:\n` +
-                                    `• *1* atau *WA* — WhatsApp Status HD (Video Penuh)\n` +
-                                    `• *2* atau *WASPLIT* — WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)\n` +
-                                    `• *3* atau *TT* — TikTok Crystal 1080p SDR (Superadmin)\n` +
-                                    `• *4* atau *TTHDR* — TikTok 10-bit HDR10+ Glow (Superadmin)`
-                            }, { quoted: msg });
-                        } else {
-                            await sendHumanReply(sock, remoteJid, {
-                                text:
-                                    `*PILIH MOD PEMPROSESAN VIDEO*\n\n` +
-                                    `Balas nombor atau kod mod di bawah:\n` +
-                                    `• *1* atau *WA* — WhatsApp Status HD (Video Penuh)\n` +
-                                    `• *2* atau *WASPLIT* — WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)`
-                            }, { quoted: msg });
-                        }
-                    }
-
-                    const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
-                    if (totalQueued > 1 && !userQueueState.queueWarned) {
-                        userQueueState.queueWarned = true;
-                        try {
-                            await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
-                        } catch {}
-                    }
+                const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
+                if (!alreadyOverVideoQuota && (userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {
+                    userQueueState.queueWarned = true;
+                    try {
+                        await sendHumanReply(sock, remoteJid, { text: QUEUE_WAIT_REMINDER }, { quoted: msg });
+                    } catch {}
                 }
+
+                processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Video Error]:', err));
             }
             } catch (msgErr) {
                 console.error('[messages.upsert Error]:', msgErr);
