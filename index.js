@@ -2608,6 +2608,25 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
         throw new Error(`CHIP Asia Gateway Ralat (${response.status}): ${errMsg}`);
     }
 
+    if (resJson.id) {
+        try {
+            const st = loadStats();
+            if (!Array.isArray(st.pendingChipPurchases)) st.pendingChipPurchases = [];
+            st.pendingChipPurchases.unshift({
+                id: resJson.id,
+                invoiceRef,
+                phone: userKey || phone,
+                planType,
+                days,
+                createdAt: new Date().toISOString()
+            });
+            if (st.pendingChipPurchases.length > 200) {
+                st.pendingChipPurchases = st.pendingChipPurchases.slice(0, 200);
+            }
+            saveStats(st);
+        } catch {}
+    }
+
     return {
         ...resJson,
         invoiceRef,
@@ -3811,99 +3830,111 @@ async function fetchChipDashboardData(force = false) {
     const runner = (async () => {
         const transactions = [];
         let newlyActivated = 0;
+        let chipClientsCount = 0;
         let lastApiError = null;
         try {
-            let nextUrl = `${CHIP_API_URL}?status=paid`;
-            let pageCount = 0;
             const processed = loadProcessedPayments();
+            const st = loadStats();
+            const pendingList = Array.isArray(st.pendingChipPurchases) ? st.pendingChipPurchases : [];
+            const stillPending = [];
 
-            while (nextUrl && pageCount < 5) {
-                pageCount += 1;
-                let resp = await fetch(nextUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': `Bearer ${CHIP_API_KEY}`,
-                        'Accept': 'application/json'
-                    }
-                });
-                if (!resp.ok && pageCount === 1 && nextUrl.includes('?status=paid')) {
-                    resp = await fetch(CHIP_API_URL, {
+            // 1. Semak setiap pending purchase ID melalui GET /api/v1/purchases/{id}/ (endpoint rasmi CHIP)
+            for (const item of pendingList.slice(0, 40)) {
+                if (!item || !item.id) continue;
+                if (processed.has(item.id)) continue;
+                try {
+                    const resp = await fetch(`${CHIP_API_URL}${encodeURIComponent(String(item.id))}/`, {
                         method: 'GET',
                         headers: {
                             'Authorization': `Bearer ${CHIP_API_KEY}`,
                             'Accept': 'application/json'
                         }
                     });
-                }
-                if (!resp.ok) {
-                    const errTxt = await resp.text().catch(() => '');
-                    lastApiError = `CHIP API ${resp.status}: ${errTxt.slice(0, 180)}`;
-                    console.error('[CHIP Dashboard Sync]', lastApiError);
-                    break;
-                }
-                const json = await resp.json();
-                const results = Array.isArray(json.results) ? json.results : (Array.isArray(json) ? json : []);
-
-                for (const p of results) {
+                    if (!resp.ok) {
+                        stillPending.push(item);
+                        continue;
+                    }
+                    const p = await resp.json();
                     const status = String(p.status || '').toLowerCase();
-                    if (status !== 'paid') continue;
+                    if (status === 'paid') {
+                        const totalCents = p.purchase?.total ?? p.payment?.amount ?? 1199;
+                        const grossAmount = Number(((Number(totalCents) || 0) / 100).toFixed(2));
+                        const paymentMethod = String(p.transaction_data?.payment_method || p.payment?.payment_method || 'CHIP Asia');
+                        const rawFee = p.payment?.fee_amount ?? p.transaction_data?.fee_amount ?? null;
+                        const chipFee = (rawFee != null && !isNaN(Number(rawFee)))
+                            ? Number((Number(rawFee) / 100).toFixed(2))
+                            : (/fpx/i.test(paymentMethod) ? 1.00 : Number((grossAmount * 0.01).toFixed(2)));
+                        const netAmount = Number(Math.max(0, grossAmount - chipFee).toFixed(2));
+                        const paidAtSec = p.payment?.paid_on || p.updated_on || p.created_on;
+                        const tsIso = paidAtSec ? new Date(Number(paidAtSec) * 1000).toISOString() : new Date().toISOString();
+                        const phone = String(item.phone || p.purchase?.metadata?.phone || p.client?.phone || '').replace(/[^0-9tg_]/g, '');
 
-                    const purchaseId = p.id;
-                    const reference = String(p.reference || p.purchase?.metadata?.invoiceRef || '').trim();
-                    const meta = p.purchase?.metadata || p.metadata || {};
-                    const phone = String(meta.phone || p.client?.phone || '').replace(/[^0-9tg_]/g, '');
-                    const totalCents = p.purchase?.total ?? p.payment?.amount ?? p.amount ?? 0;
-                    const grossAmount = Number(((Number(totalCents) || 0) / 100).toFixed(2));
-                    const paymentMethod = String(p.transaction_data?.payment_method || p.payment?.payment_method || 'CHIP Asia');
-                    const rawFee = p.payment?.fee_amount ?? p.transaction_data?.fee_amount ?? p.fee_amount ?? null;
-                    const chipFee = (rawFee != null && !isNaN(Number(rawFee)))
-                        ? Number((Number(rawFee) / 100).toFixed(2))
-                        : (/fpx/i.test(paymentMethod) ? 1.00 : Number((grossAmount * 0.01).toFixed(2)));
-                    const netAmount = Number(Math.max(0, grossAmount - chipFee).toFixed(2));
+                        transactions.push({
+                            paymentId: item.id,
+                            invoiceRef: item.invoiceRef || p.reference || '',
+                            buyerName: formatTitleCaseName(p.client?.full_name || 'Pelanggan', phone),
+                            buyerPhone: phone || '-',
+                            amount: grossAmount.toFixed(2),
+                            feeAmount: chipFee.toFixed(2),
+                            netAmount: netAmount.toFixed(2),
+                            paymentType: `CHIP Asia (${paymentMethod})`,
+                            timestamp: tsIso
+                        });
 
-                    const paidAtSec = p.payment?.paid_on || p.updated_on || p.created_on;
-                    const tsIso = paidAtSec ? new Date(Number(paidAtSec) * 1000).toISOString() : new Date().toISOString();
-
-                    transactions.push({
-                        paymentId: purchaseId,
-                        invoiceRef: reference,
-                        buyerName: formatTitleCaseName(p.client?.full_name || 'Pelanggan', phone),
-                        buyerPhone: phone || '-',
-                        amount: grossAmount.toFixed(2),
-                        feeAmount: chipFee.toFixed(2),
-                        netAmount: netAmount.toFixed(2),
-                        paymentType: `CHIP Asia (${paymentMethod})`,
-                        timestamp: tsIso
-                    });
-
-                    // Auto-activate any missed Clear Status paid purchases
-                    if ((reference.startsWith('CS-') || meta.app === 'clear_status') && purchaseId && !processed.has(purchaseId) && phone) {
-                        try {
-                            const planType = String(meta.planType || 'WA').toUpperCase();
-                            const days = parseInt(meta.days, 10) || 30;
+                        if (phone) {
                             await processCompletedPayment({
-                                paymentId: purchaseId,
-                                referenceNumber: `${phone}|${planType}|${days}`,
+                                paymentId: item.id,
+                                referenceNumber: `${phone}|${item.planType || 'WA'}|${item.days || 30}`,
                                 customerName: p.client?.full_name || '',
                                 realName: p.client?.full_name || '',
                                 paymentType: `CHIP Asia (${paymentMethod})`,
                                 amountPaid: grossAmount,
                                 feeAmount: chipFee,
-                                invoiceRef: reference
+                                invoiceRef: item.invoiceRef || p.reference || ''
                             });
-                            processed.add(purchaseId);
+                            processed.add(item.id);
                             newlyActivated += 1;
-                        } catch {}
+                        }
+                    } else if (status === 'created' || status === 'pending_execute' || status === 'viewed') {
+                        stillPending.push(item);
                     }
+                } catch {
+                    stillPending.push(item);
                 }
+            }
 
-                nextUrl = json.next || null;
+            if (pendingList.length !== stillPending.length) {
+                const stFresh = loadStats();
+                stFresh.pendingChipPurchases = stillPending;
+                saveStats(stFresh);
+            }
+
+            // 2. Semak senarai pelanggan CHIP melalui GET /api/v1/clients/ (endpoint rasmi CHIP)
+            try {
+                const cResp = await fetch('https://gate.chip-in.asia/api/v1/clients/', {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${CHIP_API_KEY}`,
+                        'Accept': 'application/json'
+                    }
+                });
+                if (cResp.ok) {
+                    const cJson = await cResp.json();
+                    const cResults = Array.isArray(cJson.results) ? cJson.results : (Array.isArray(cJson) ? cJson : []);
+                    chipClientsCount = cResults.length;
+                } else {
+                    const errTxt = await cResp.text().catch(() => '');
+                    lastApiError = `CHIP Clients API ${cResp.status}: ${errTxt.slice(0, 140)}`;
+                }
+            } catch (cErr) {
+                lastApiError = cErr.message;
             }
 
             const result = {
                 configured: true,
                 transactions,
                 newlyActivated,
+                chipClientsCount,
                 lastSyncedAt: new Date().toISOString(),
                 error: lastApiError
             };
@@ -3912,7 +3943,7 @@ async function fetchChipDashboardData(force = false) {
             return result;
         } catch (err) {
             console.error('[CHIP Dashboard Sync Error]:', err.message);
-            return chipDashboardCache.data || { configured: true, transactions: [], newlyActivated: 0, lastSyncedAt: null, error: err.message };
+            return chipDashboardCache.data || { configured: true, transactions: [], newlyActivated: 0, chipClientsCount: 0, lastSyncedAt: null, error: err.message };
         } finally {
             chipDashboardCache.inFlight = null;
         }
@@ -4414,11 +4445,12 @@ function ensureHttpServer() {
             return res.json({
                 success: true,
                 transactionsCount: chipRes.transactions?.length || 0,
+                chipClientsCount: chipRes.chipClientsCount || 0,
                 newlyActivated: chipRes.newlyActivated || 0,
                 lastSyncedAt: chipRes.lastSyncedAt,
                 message: chipRes.newlyActivated > 0
-                    ? `Sync CHIP selesai: ${chipRes.transactions.length} transaksi, ${chipRes.newlyActivated} ahli baru diaktifkan.`
-                    : `Sync CHIP selesai: ${chipRes.transactions?.length || 0} transaksi diselaraskan.`
+                    ? `Sync CHIP selesai: ${chipRes.newlyActivated} bayaran baharu diaktifkan (${chipRes.chipClientsCount || 0} pelanggan CHIP).`
+                    : `Sync CHIP selesai (${chipRes.chipClientsCount || 0} pelanggan CHIP berdaftar, ${chipRes.transactions?.length || 0} bayaran baharu disahkan).`
             });
         } catch (err) {
             return res.status(500).json({ error: err.message || 'Gagal sync CHIP In Asia.' });
