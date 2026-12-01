@@ -249,7 +249,7 @@ const LEGAL_PRIVACY_HTML = `
 const LEGAL_TERMS_HTML = `
   <div class="legal-section">
     <h3>1. Skop Perkhidmatan</h3>
-    <p><strong>Clear Status</strong> (dikendalikan oleh <strong>Heejra Centre</strong>) menyediakan perkhidmatan automasi pengoptimuman video (60fps CFR / 1080p &amp; 4K) dan foto (2560px QHD+) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
+    <p><strong>Clear Status</strong> (dikendalikan oleh <strong>Heejra Centre</strong>) menyediakan perkhidmatan automasi pengoptimuman video dan foto berdefinisi tinggi (HD) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
   </div>
   <div class="legal-section">
     <h3>2. Pelan Percuma Harian &amp; Langganan RM11.99 / 30 Hari</h3>
@@ -280,7 +280,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
   <title>Clear Status — Muat Naik WhatsApp Status HD Tanpa Pecah</title>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#080908">
-  <meta name="description" content="Muat naik video 60fps &amp; foto 2560px QHD+ untuk WhatsApp Status tanpa pecah. Pemprosesan pantas &amp; penghantaran terus ke WhatsApp dengan jaminan zero-retention.">
+  <meta name="description" content="Muat naik video &amp; foto berkualiti tinggi untuk WhatsApp Status tanpa pecah. Pemprosesan pantas &amp; penghantaran terus ke WhatsApp dengan jaminan zero-retention.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -969,9 +969,9 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
       <!-- Awwwards-Grade Editorial Hero + Interactive Before/After Comparison -->
       <section class="hero reveal">
         <div class="hero-copy">
-          <div class="telemetry-pill mono">60fps CFR &bull; 2560px QHD+ &bull; Zero-Retention</div>
+          <div class="telemetry-pill mono">Video &amp; Foto HD &bull; Anti-Pecah &bull; Zero-Retention</div>
           <h1>Muat naik Status WhatsApp <span class="accent">kekal tajam</span> tanpa pecah</h1>
-          <p class="hero-sub">Hantar fail video atau foto asal terus melalui web ini untuk memintas mampatan WhatsApp. Bot Clear Status memproses pada kadar 60fps lancar dan menghantar fail HD terus ke WhatsApp anda.</p>
+          <p class="hero-sub">Hantar fail video atau foto asal terus melalui web ini untuk memintas mampatan WhatsApp. Bot Clear Status memproses media anda kepada kualiti HD yang lancar dan menghantarnya terus ke WhatsApp anda.</p>
           <div class="hero-actions">
             <a href="#otp-login-card" class="btn btn-primary">Mula Percuma Hari Ini</a>
             <a href="#pricing-card" class="btn btn-secondary">Lihat Pelan RM11.99</a>
@@ -985,8 +985,8 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
             <div id="compare-clip" class="compare-clip">
               <canvas id="canvas-after" class="compare-canvas"></canvas>
             </div>
-            <span class="compare-tag left">WhatsApp Biasa &bull; Kabur 30fps</span>
-            <span class="compare-tag right">Clear Status HD &bull; 2560px 60fps</span>
+            <span class="compare-tag left">WhatsApp Biasa &bull; Kabur &amp; Pecah</span>
+            <span class="compare-tag right">Clear Status HD &bull; Tajam &amp; Lancar</span>
             <div id="compare-divider" class="compare-divider"></div>
             <div id="compare-handle" class="compare-handle" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/></svg>
@@ -994,7 +994,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           </div>
           <div class="compare-caption">
             <span>Seret pemisah untuk bandingkan ketajaman</span>
-            <span class="mono">H.264 High &bull; Lanczos CAS</span>
+            <span class="mono">Clear Status HD Engine</span>
           </div>
         </div>
       </section>
@@ -1048,15 +1048,15 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <ul class="feature-list">
             <li>
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-              <span>Video 60fps lancar (1080p &amp; 4K CRF+VBV anti-pecah)</span>
+              <span>Video HD lancar &amp; jelas tanpa pecah di WhatsApp Status</span>
             </li>
             <li>
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-              <span>Foto 2560px QHD+ tajam dengan penapis Lanczos CAS</span>
+              <span>Foto kekal tajam berdefinisi tinggi (anti-mampatan)</span>
             </li>
             <li>
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-              <span>Sokong iPhone Pro Max .mov HDR, ProRes &amp; .heic</span>
+              <span>Sokong semua format video &amp; foto iPhone serta Android (.mov, .mp4, .heic)</span>
             </li>
             <li>
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -1128,7 +1128,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <div class="mode-grid">
             <button type="button" class="mode-opt active" data-mode="WA">
               <strong>WA — Video Penuh HD</strong>
-              <span>1 klip penuh 60fps lancar untuk WhatsApp Status.</span>
+              <span>1 klip penuh berkualiti HD lancar untuk WhatsApp Status.</span>
             </button>
             <button type="button" class="mode-opt" data-mode="WASPLIT">
               <strong>WASPLIT — Auto-Potong 60s HD</strong>
@@ -1152,7 +1152,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <span class="nav-pill" style="padding:4px 10px; font-size:11px;">CHIP In Asia</span>
         </div>
         <h2 style="margin-top:6px;">WhatsApp Status HD — RM11.99 / 30 Hari</h2>
-        <p class="muted" style="margin-top:6px;">Unlimited video 60fps &amp; foto 2560px QHD+, auto-potong 60s, dan sokongan iPhone HDR/ProRes. Pengaktifan automatik selepas bayaran.</p>
+        <p class="muted" style="margin-top:6px;">Unlimited video &amp; foto HD tanpa pecah, auto-potong 60s, dan sokongan penuh semua format iPhone &amp; Android. Pengaktifan automatik selepas bayaran.</p>
         <button id="logged-in-subscribe-btn" class="btn btn-primary btn-full" style="margin-top:16px;" type="button">Langgan Sekarang — RM11.99</button>
         <div id="checkout-alert" class="alert" role="alert"></div>
       </section>
