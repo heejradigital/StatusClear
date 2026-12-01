@@ -1885,11 +1885,27 @@ function parseProbeFrameRate(rateStr) {
     return (!isNaN(parsed) && parsed > 0 && parsed <= 240) ? parsed : 0;
 }
 
-function getTikTokEncodeSpec(sourceFps) {
-    const numFps = Number(sourceFps) || 30;
+function resolveNativeCadence(srcFps) {
+    const numFps = Number(srcFps) || 30;
     if (numFps >= 45) {
+        return { targetFps: 60, fpsFilter: 'fps=60', h264Level: '4.2' };
+    }
+    if (numFps >= 27) {
+        return { targetFps: 30, fpsFilter: 'fps=30', h264Level: '4.1' };
+    }
+    if (numFps >= 24.5 && numFps < 27) {
+        return { targetFps: 25, fpsFilter: 'fps=25', h264Level: '4.1' };
+    }
+    return { targetFps: 24, fpsFilter: 'fps=24', h264Level: '4.1' };
+}
+
+function getTikTokEncodeSpec(sourceFps) {
+    const { targetFps, fpsFilter, h264Level } = resolveNativeCadence(sourceFps);
+    if (targetFps >= 60) {
         return {
-            targetFps: 60,
+            targetFps,
+            fpsFilter,
+            h264Level,
             targetBitrate: '15000k',
             minRate: '14000k',
             maxRate: '16000k',
@@ -1897,7 +1913,9 @@ function getTikTokEncodeSpec(sourceFps) {
         };
     }
     return {
-        targetFps: 30,
+        targetFps,
+        fpsFilter,
+        h264Level,
         targetBitrate: '13000k',
         minRate: '12000k',
         maxRate: '14000k',
@@ -1984,9 +2002,9 @@ async function probeVideo(filePath, binPath) {
                     const parsedBr = parseInt(rawBr, 10);
                     if (!isNaN(parsedBr) && parsedBr > 0) bitRateBps = parsedBr;
 
-                    const rFps = parseProbeFrameRate(vStream?.r_frame_rate);
                     const avgFps = parseProbeFrameRate(vStream?.avg_frame_rate);
-                    fps = rFps || avgFps || 30;
+                    const rFps = parseProbeFrameRate(vStream?.r_frame_rate);
+                    fps = avgFps || rFps || 30;
 
                     const transfer = String(vStream?.color_transfer || '').toLowerCase();
                     const primaries = String(vStream?.color_primaries || '').toLowerCase();
@@ -2077,8 +2095,8 @@ function getWaBaseSpec(probeOrFps) {
     const is4K = shortSide >= 2000;
     const targetShortSide = is4K ? 2160 : 1080;
     const resLabel = is4K ? '4K' : '1080p';
-    const is60Fps = numFps >= 45;
-    const targetFps = Math.min(60, is60Fps ? 60 : 30);
+    const { targetFps, fpsFilter, h264Level: nativeLevel } = resolveNativeCadence(numFps);
+    const is60Fps = targetFps === 60;
 
     if (is4K && is60Fps) {
         return {
@@ -2087,14 +2105,13 @@ function getWaBaseSpec(probeOrFps) {
             targetShortSide,
             is60Fps,
             targetFps,
-            crfVal: '21',
+            fpsFilter,
+            crfVal: '20',
             baseMaxKbps: 7500,
             minFloorKbps: 4500,
             maxRate: '7500k',
             bufSize: '15000k',
             h264Level: '5.2',
-            refs: '2',
-            lookahead: '25',
             preset: 'faster',
             splitSegmentSec: 29.5
         };
@@ -2106,62 +2123,45 @@ function getWaBaseSpec(probeOrFps) {
             targetShortSide,
             is60Fps,
             targetFps,
+            fpsFilter,
             crfVal: '20',
             baseMaxKbps: 6000,
             minFloorKbps: 3800,
             maxRate: '6000k',
             bufSize: '12000k',
             h264Level: '5.1',
-            refs: '2',
-            lookahead: '30',
             preset: 'faster',
             splitSegmentSec: 38.0
         };
     }
-    if (!is4K && is60Fps) {
-        return {
-            is4K,
-            resLabel,
-            targetShortSide,
-            is60Fps,
-            targetFps,
-            crfVal: '20',
-            baseMaxKbps: 5200,
-            minFloorKbps: 3200,
-            maxRate: '5200k',
-            bufSize: '10400k',
-            h264Level: '4.2',
-            refs: '4',
-            lookahead: '40',
-            preset: isProRes ? 'faster' : 'fast',
-            splitSegmentSec: 59.5
-        };
-    }
+
+    const baseMaxKbps = is60Fps ? 4200 : 3200;
+    const minFloorKbps = is60Fps ? 2600 : 2000;
     return {
         is4K,
         resLabel,
         targetShortSide,
         is60Fps,
         targetFps,
-        crfVal: '19',
-        baseMaxKbps: 3800,
-        minFloorKbps: 2600,
-        maxRate: '3800k',
-        bufSize: '7600k',
-        h264Level: '4.1',
-        refs: '4',
-        lookahead: '40',
+        fpsFilter,
+        crfVal: '20',
+        baseMaxKbps,
+        minFloorKbps,
+        maxRate: `${baseMaxKbps}k`,
+        bufSize: `${baseMaxKbps * 2}k`,
+        h264Level: nativeLevel,
         preset: isProRes ? 'faster' : 'fast',
         splitSegmentSec: 59.5
     };
 }
 
-const FAST_MOTION_X264_PARAMS = 'b-pyramid=normal:chroma_qp_offset=-2:deblock=-1,-1:aq-mode=3:aq-strength=1.05:qcomp=0.68:psy-rd=0.85,0.00:nr=250';
+const FAST_MOTION_X264_PARAMS = 'bf=2:b-pyramid=none:ref=2:rc-lookahead=20:aq-mode=2:aq-strength=1.0:qcomp=0.72:deblock=-1,-1:chroma_qp_offset=-2:nr=200';
 const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
 
 function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, colorTransfer = '') {
     const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.14' : 'unsharp=5:5:0.14:5:5:0.0';
+    const sharpFilter = hasCas ? 'cas=strength=0.18' : 'unsharp=5:5:0.18:5:5:0.0';
+    const fpsFilter = `fps=${targetFps}`;
     const filterParts = [];
 
     if (isHDR) {
@@ -2175,11 +2175,9 @@ function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, colorTra
     }
 
     filterParts.push(
-        `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)'`,
+        `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=lanczos`,
         'setsar=1',
-        `fps=${targetFps}`,
-        'hqdn3d=1.2:1.0:4.5:3.5',
-        'deband=1thr=0.015:2thr=0.015:3thr=0.015',
+        fpsFilter,
         'eq=contrast=1.02:saturation=1.03',
         sharpFilter,
         'format=yuv420p'
@@ -2189,15 +2187,15 @@ function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, colorTra
 }
 
 function buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR) {
+    const fpsFilter = `fps=${targetFps}`;
     const parts = [];
     if (isHDR) {
         parts.push('colorspace=all=bt709:iall=bt2020:fast=1');
     }
     parts.push(
-        `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)'`,
+        `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=lanczos`,
         'setsar=1',
-        `fps=${targetFps}`,
-        'hqdn3d=1.2:1.0:4.5:3.5',
+        fpsFilter,
         'format=yuv420p'
     );
     return parts.join(',');
@@ -2278,17 +2276,16 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
         baseMaxKbps,
         minFloorKbps,
         h264Level,
-        refs,
-        lookahead,
         preset
     } = getWaBaseSpec(probeInfo);
 
-    const finalMaxKbps = durationSec > 0
+    const finalMaxKbps = (durationSec > 55 || (is4K && durationSec > 0))
         ? Math.max(minFloorKbps, Math.min(baseMaxKbps, Math.floor((28.5 * 8192) / durationSec) - 140))
         : baseMaxKbps;
 
     const maxRate = `${finalMaxKbps}k`;
     const bufSize = `${finalMaxKbps * 2}k`;
+    const keyintMin = Math.max(12, Math.round(targetFps / 2));
     const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, probeInfo?.colorTransfer);
     const fallbackVf = buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR);
 
@@ -2296,7 +2293,6 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
         const a = [
             '-y',
             '-ignore_unknown',
-            '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath,
             '-map', `0:${videoStreamIndex}`
@@ -2314,18 +2310,16 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             '-c:v', 'libx264',
             '-preset', forceSafeAudio ? 'faster' : preset,
             '-profile:v', 'high',
-            '-level', h264Level,
+            '-level:v', h264Level,
             '-pix_fmt', 'yuv420p',
             '-fps_mode', 'cfr',
             '-r', String(targetFps),
             '-crf', crfVal,
             '-maxrate', maxRate,
             '-bufsize', bufSize,
-            '-refs', refs,
-            '-rc-lookahead', lookahead,
-            '-bf', '3',
-            '-g', String(targetFps * 2),
-            '-keyint_min', String(targetFps),
+            '-g', String(targetFps),
+            '-keyint_min', String(keyintMin),
+            '-sc_threshold', '40',
             '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2376,13 +2370,12 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
         crfVal,
         baseMaxKbps,
         h264Level,
-        refs,
-        lookahead,
         preset
     } = getWaBaseSpec(probeInfo);
 
     const maxRate = `${baseMaxKbps}k`;
     const bufSize = `${baseMaxKbps * 2}k`;
+    const keyintMin = Math.max(12, Math.round(targetFps / 2));
     const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, probeInfo?.colorTransfer);
     const fallbackVf = buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR);
 
@@ -2390,7 +2383,6 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
         const a = [
             '-y',
             '-ignore_unknown',
-            '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-ss', String(startSec),
             '-i', inputPath,
@@ -2410,18 +2402,16 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             '-c:v', 'libx264',
             '-preset', forceFaster ? 'faster' : preset,
             '-profile:v', 'high',
-            '-level', h264Level,
+            '-level:v', h264Level,
             '-pix_fmt', 'yuv420p',
             '-fps_mode', 'cfr',
             '-r', String(targetFps),
             '-crf', crfVal,
             '-maxrate', maxRate,
             '-bufsize', bufSize,
-            '-refs', refs,
-            '-rc-lookahead', lookahead,
-            '-bf', '3',
-            '-g', String(targetFps * 2),
-            '-keyint_min', String(targetFps),
+            '-g', String(targetFps),
+            '-keyint_min', String(keyintMin),
+            '-sc_threshold', '40',
             '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2478,7 +2468,8 @@ function cleanupStaleTempMedia(maxAgeMs = 15 * 60 * 1000) {
 
 async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, isHDR, maxDurationSec = 90, isPreCompressed = false, audioStreamIndex = null, probeInfo = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
-    const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const { targetFps, h264Level, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const keyintMin = Math.max(12, Math.round(targetFps / 2));
     const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
         ? Number(probeInfo.videoStreamIndex)
         : 0;
@@ -2492,7 +2483,6 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         const a = [
             '-y',
             '-ignore_unknown',
-            '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath
         ];
@@ -2511,7 +2501,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-c:v', 'libx264',
             '-preset', (forceFaster || isHeavySource) ? 'faster' : 'fast',
             '-profile:v', 'high',
-            '-level', '4.2',
+            '-level:v', h264Level,
             '-pix_fmt', 'yuv420p',
             '-fps_mode', 'cfr',
             '-r', String(targetFps),
@@ -2519,12 +2509,9 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-minrate', minRate,
             '-maxrate', maxRate,
             '-bufsize', bufSize,
-            '-refs', '3',
-            '-rc-lookahead', '30',
-            '-bf', '2',
             '-g', String(targetFps),
-            '-keyint_min', String(targetFps),
-            '-sc_threshold', '0',
+            '-keyint_min', String(keyintMin),
+            '-sc_threshold', '40',
             '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2552,9 +2539,10 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
 
 async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90, audioStreamIndex = null, probeInfo = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
-    const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const { targetFps, h264Level, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const keyintMin = Math.max(12, Math.round(targetFps / 2));
     const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.12' : 'unsharp=5:5:0.12:5:5:0.0';
+    const sharpFilter = hasCas ? 'cas=strength=0.18' : 'unsharp=5:5:0.18:5:5:0.0';
     const cleanTransfer = String(sourceTransfer || '').toLowerCase();
     const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
     const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
@@ -2565,10 +2553,9 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const isHeavySource = !!(probeInfo && (probeInfo.shortSide >= 2000 || probeInfo.videoCodec === 'prores' || probeInfo.is10BitOrProRes));
 
     const filterParts = [
-        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
         'setsar=1',
         `fps=${targetFps}`,
-        'hqdn3d=1.2:1.0:4.5:3.5',
         sharpFilter
     ];
     if (isNativeHdr) {
@@ -2582,10 +2569,9 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
 
     const vfChain = filterParts.join(',');
     const fallbackVf = [
-        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
         'setsar=1',
         `fps=${targetFps}`,
-        'hqdn3d=1.2:1.0:4.5:3.5',
         'format=yuv420p10le'
     ].join(',');
     const x265Params = `sao=0:aq-mode=3:aq-strength=1.00:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
@@ -2594,7 +2580,6 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         const a = [
             '-y',
             '-ignore_unknown',
-            '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath
         ];
@@ -2612,7 +2597,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-vf', vfStr,
             '-c:v', 'libx265',
             '-preset', (forceFaster || isHeavySource) ? 'faster' : 'fast',
-            '-level:v', '4.1',
+            '-level:v', h264Level,
             '-pix_fmt', 'yuv420p10le',
             '-tag:v', 'hvc1',
             '-fps_mode', 'cfr',
@@ -2623,7 +2608,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-maxrate', maxRate,
             '-bufsize', bufSize,
             '-g', String(targetFps),
-            '-keyint_min', String(targetFps),
+            '-keyint_min', String(keyintMin),
             '-x265-params', x265Params,
             '-colorspace', 'bt2020nc',
             '-color_primaries', 'bt2020',
