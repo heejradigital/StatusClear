@@ -1149,6 +1149,15 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
             </div>
           </div>
 
+          <div class="m-card" style="margin-bottom:14px; border-color:var(--border-strong);">
+            <div style="font-size:12px; font-weight:800; color:var(--lime); text-transform:uppercase; letter-spacing:0.05em;">Pulihkan / Aktifkan Manual</div>
+            <div class="toolbar" style="margin-bottom:0;">
+              <input id="restore-phone-input" class="input" type="tel" placeholder="No. WhatsApp (cth: 0123456789)">
+              <input id="restore-days-input" class="input" type="number" min="1" max="3650" value="30" style="max-width:110px;" title="Tempoh Hari">
+              <button id="restore-submit-btn" class="btn btn-primary btn-sm" type="button">Pulihkan Akses</button>
+            </div>
+          </div>
+
           <div class="toolbar">
             <input id="user-search-input" class="input" type="search" placeholder="Cari nombor telefon atau nama...">
             <select id="user-source-filter" class="select-input">
@@ -1882,6 +1891,27 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
       $('btn-refresh-sys').addEventListener('click', loadAdminDashboard);
       $('btn-sync-chip').addEventListener('click', syncChipNow);
       $('topbar-sync-chip-btn').addEventListener('click', syncChipNow);
+
+      $('restore-submit-btn').addEventListener('click', async () => {
+        hideAlert($('users-alert'));
+        const phone = $('restore-phone-input').value.trim();
+        const days = parseInt($('restore-days-input').value, 10) || 30;
+        if (!phone) {
+          showAlert($('users-alert'), 'Sila masukkan No. WhatsApp untuk dipulihkan.', 'error');
+          return;
+        }
+        $('restore-submit-btn').disabled = true;
+        try {
+          const res = await apiPost('/api/admin/restore-subscriber', { phone, days });
+          $('restore-phone-input').value = '';
+          showAlert($('users-alert'), res.message || 'Akses dipulihkan.', 'success');
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('users-alert'), err.message, 'error');
+        } finally {
+          $('restore-submit-btn').disabled = false;
+        }
+      });
 
       $('open-add-member-btn').addEventListener('click', () => {
         hideAlert($('add-member-alert'));

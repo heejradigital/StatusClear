@@ -115,7 +115,9 @@ async function notifyAdmins(sock, text) {
 }
 
 // Konfigurasi Storan Kekal Railway (Volume Mounts)
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const DATA_DIR = path.resolve(
+    process.env.DATA_DIR || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'))
+);
 const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(__dirname, 'auth_info'));
 const TEMP_DIR = path.join(__dirname, 'temp');
 
@@ -147,6 +149,7 @@ if (fs.existsSync(TEMP_DIR)) {
 
 if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+console.log(`[Storan Kekal] Active DATA_DIR: ${DATA_DIR} | AUTH_DIR: ${AUTH_DIR}`);
 
 // -------------------------------------------------------------
 // PENORMALAN NAMA (TITLE CASE) & PENGIRAAN YURAN HITPAY
@@ -486,6 +489,147 @@ function normalizeUserTiers(u) {
         u.createdAt = !isNaN(regParsed) ? regParsed : Date.now();
     }
     return u;
+}
+
+function parseFlexibleExpiryMs(rawVal) {
+    if (rawVal === null || rawVal === undefined || rawVal === '') return 0;
+    if (typeof rawVal === 'number' && !isNaN(rawVal) && rawVal > 0) {
+        return rawVal < 1e12 ? rawVal * 1000 : rawVal;
+    }
+    const num = Number(rawVal);
+    if (!isNaN(num) && num > 0) {
+        return num < 1e12 ? num * 1000 : num;
+    }
+    const parsed = new Date(String(rawVal)).getTime();
+    return (!isNaN(parsed) && parsed > 0) ? parsed : 0;
+}
+
+function backupAndMigrateLegacyDataOnStartup() {
+    try {
+        const backupDir = path.join(DATA_DIR, 'backups');
+        if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+
+        const scanDirs = Array.from(new Set([
+            DATA_DIR,
+            fs.existsSync('/data') ? path.resolve('/data') : null,
+            path.join(__dirname, 'data')
+        ].filter(Boolean)));
+
+        const stamp = Date.now();
+        const jsonFiles = [];
+        for (const dir of scanDirs) {
+            if (!fs.existsSync(dir)) continue;
+            let entries = [];
+            try { entries = fs.readdirSync(dir); } catch { continue; }
+            for (const name of entries) {
+                if (!name.toLowerCase().endsWith('.json')) continue;
+                if (name.startsWith('backup_') || name === 'backups' || name === 'auth_info') continue;
+                const fullPath = path.join(dir, name);
+                try {
+                    if (!fs.statSync(fullPath).isFile()) continue;
+                    jsonFiles.push({ dir, name, fullPath });
+                    const destBackup = path.join(backupDir, `backup_${stamp}_${name}`);
+                    if (!fs.existsSync(destBackup)) {
+                        fs.copyFileSync(fullPath, destBackup);
+                    }
+                } catch {}
+            }
+        }
+
+        const users = loadUsers();
+        const stats = loadStats();
+        if (!Array.isArray(stats.transactions)) stats.transactions = [];
+        if (!Array.isArray(stats.recentUploads)) stats.recentUploads = [];
+        const txSeen = new Set(stats.transactions.map(t => t.paymentId || t.invoiceRef || `${t.buyerPhone}_${t.timestamp}_${t.amount}`));
+        const upSeen = new Set(stats.recentUploads.map(u => u.id || `${u.phone}_${u.timestamp}`));
+
+        let usersMigrated = 0;
+        let statsMigrated = 0;
+        const expiryKeys = ['waExpiredAt', 'ttExpiredAt', 'expiredAt', 'expiresTimestamp', 'subscriptionExpiry', 'expiry', 'expiresAt', 'validUntil', 'endDate', 'subUntil', 'activeUntil', 'until'];
+
+        const mergeUserCandidate = (rawKey, rec) => {
+            if (!rec || typeof rec !== 'object') return;
+            const rawPhone = rec.phone || rec.target || rec.whatsapp || rec.msisdn || rec.jid || rawKey || '';
+            const normPhone = String(rawPhone).startsWith('tg_') ? String(rawPhone) : normalizeIdentifier(rawPhone);
+            if (!normPhone || normPhone.length < 6) return;
+
+            let maxExp = 0;
+            for (const k of expiryKeys) {
+                const ms = parseFlexibleExpiryMs(rec[k]);
+                if (ms > maxExp) maxExp = ms;
+            }
+            const hasSubField = maxExp > 0 || rec.status === 'ACTIVE' || rec.waExpiredAt || rec.subscriptionExpiry;
+            if (!hasSubField && !rec.phone && !rec.target) return;
+
+            const existing = users[normPhone] || Object.values(users).find(u => u && u.phone === normPhone);
+            if (!existing) {
+                const name = formatTitleCaseName(rec.realName || rec.name, normPhone);
+                const newRec = normalizeUserTiers({
+                    ...rec,
+                    phone: normPhone,
+                    name,
+                    status: (maxExp > Date.now() || rec.status === 'ACTIVE') ? 'ACTIVE' : (rec.status || 'NEW'),
+                    waExpiredAt: maxExp > 0 ? maxExp : null,
+                    expiredAt: maxExp > 0 ? maxExp : null,
+                    subscriptionExpiry: maxExp > 0 ? maxExp : null,
+                    refCode: rec.refCode || generateReferralCode(name, users)
+                });
+                users[normPhone] = newRec;
+                usersMigrated += 1;
+            } else {
+                normalizeUserTiers(existing);
+                const prevExp = Math.max(existing.waExpiredAt || 0, existing.expiredAt || 0, existing.subscriptionExpiry || 0);
+                if (maxExp > prevExp) {
+                    existing.waExpiredAt = maxExp;
+                    existing.expiredAt = Math.max(maxExp, existing.ttExpiredAt || 0);
+                    existing.subscriptionExpiry = maxExp;
+                    if (maxExp > Date.now()) existing.status = 'ACTIVE';
+                    usersMigrated += 1;
+                }
+            }
+        };
+
+        for (const { fullPath } of jsonFiles) {
+            try {
+                const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+                if (Array.isArray(parsed)) {
+                    for (const item of parsed) {
+                        if (!item || typeof item !== 'object') continue;
+                        if (item.amount && (item.buyerPhone || item.paymentId || item.invoiceRef)) {
+                            const k = item.paymentId || item.invoiceRef || `${item.buyerPhone}_${item.timestamp}_${item.amount}`;
+                            if (!txSeen.has(k)) { txSeen.add(k); stats.transactions.push(item); statsMigrated += 1; }
+                        } else {
+                            mergeUserCandidate('', item);
+                        }
+                    }
+                } else if (parsed && typeof parsed === 'object') {
+                    if (Array.isArray(parsed.transactions)) {
+                        for (const tx of parsed.transactions) {
+                            const k = tx.paymentId || tx.invoiceRef || `${tx.buyerPhone}_${tx.timestamp}_${tx.amount}`;
+                            if (!txSeen.has(k)) { txSeen.add(k); stats.transactions.push(tx); statsMigrated += 1; }
+                        }
+                    }
+                    if (Array.isArray(parsed.recentUploads)) {
+                        for (const up of parsed.recentUploads) {
+                            const k = up.id || `${up.phone}_${up.timestamp}`;
+                            if (!upSeen.has(k)) { upSeen.add(k); stats.recentUploads.push(up); statsMigrated += 1; }
+                        }
+                    }
+                    if (!Array.isArray(parsed.transactions) && !parsed.videosProcessed) {
+                        for (const [k, v] of Object.entries(parsed)) {
+                            mergeUserCandidate(k, v);
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        if (usersMigrated > 0) saveUsers(users);
+        if (statsMigrated > 0) saveStats(stats);
+        console.log(`[Migrasi Startup] Backup ${jsonFiles.length} fail JSON ke ${backupDir}. Migrasi: ${usersMigrated} ahli, ${statsMigrated} log.`);
+    } catch (err) {
+        console.error('[Migrasi Startup Error]:', err.message);
+    }
 }
 
 function migrateNamesAndFinancialsOnStartup() {
@@ -3953,6 +4097,93 @@ async function fetchChipDashboardData(force = false) {
     return runner;
 }
 
+async function syncChipInAsiaPurchases() {
+    if (!CHIP_API_KEY) {
+        return { success: false, synced: 0, restored: 0, message: 'CHIP_API_KEY belum dikonfigurasikan.' };
+    }
+    let restored = 0;
+    let checked = 0;
+    const cutoffMs = Date.now() - 35 * 24 * 60 * 60 * 1000;
+
+    try {
+        const resp = await fetch(CHIP_API_URL, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${CHIP_API_KEY}`,
+                'Accept': 'application/json'
+            }
+        });
+
+        if (resp.ok) {
+            const json = await resp.json();
+            const results = Array.isArray(json.results) ? json.results : (Array.isArray(json) ? json : []);
+            const users = loadUsers();
+            let changed = false;
+
+            for (const p of results) {
+                if (String(p.status || '').toLowerCase() !== 'paid') continue;
+                checked += 1;
+                const paidSec = p.payment?.paid_on || p.updated_on || p.created_on;
+                const paidMs = paidSec ? Number(paidSec) * 1000 : Date.now();
+                if (paidMs < cutoffMs) continue;
+
+                const meta = p.purchase?.metadata || p.metadata || {};
+                const rawPhone = meta.phone || p.client?.phone || (String(p.reference || '').split('|')[0]) || '';
+                const phone = String(rawPhone).startsWith('tg_') ? String(rawPhone) : normalizeIdentifier(rawPhone);
+                if (!phone || phone.length < 6) continue;
+
+                const targetExpiry = paidMs + 30 * 24 * 60 * 60 * 1000;
+                let u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone);
+                if (!u) {
+                    const name = formatTitleCaseName(p.client?.full_name || 'Pelanggan', phone);
+                    u = normalizeUserTiers({
+                        phone,
+                        name,
+                        source: meta.platform === 'web' ? 'web' : 'whatsapp',
+                        status: targetExpiry > Date.now() ? 'ACTIVE' : 'NEW',
+                        createdAt: paidMs,
+                        registeredAt: new Date(paidMs).toISOString(),
+                        subscribedAt: new Date(paidMs).toISOString(),
+                        waExpiredAt: targetExpiry,
+                        expiredAt: targetExpiry,
+                        subscriptionExpiry: targetExpiry,
+                        refCode: generateReferralCode(name, users)
+                    });
+                    users[phone] = u;
+                    restored += 1;
+                    changed = true;
+                } else {
+                    normalizeUserTiers(u);
+                    const curExp = Math.max(u.waExpiredAt || 0, u.expiredAt || 0, u.subscriptionExpiry || 0);
+                    if (targetExpiry > curExp) {
+                        u.waExpiredAt = targetExpiry;
+                        u.expiredAt = Math.max(targetExpiry, u.ttExpiredAt || 0);
+                        u.subscriptionExpiry = targetExpiry;
+                        if (targetExpiry > Date.now()) u.status = 'ACTIVE';
+                        restored += 1;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed) saveUsers(users);
+        }
+    } catch (err) {
+        console.error('[syncChipInAsiaPurchases Error]:', err.message);
+    }
+
+    const dashSync = await fetchChipDashboardData(true);
+    restored += dashSync.newlyActivated || 0;
+    return {
+        success: true,
+        checked,
+        restored,
+        chipClientsCount: dashSync.chipClientsCount || 0,
+        transactionsCount: dashSync.transactions?.length || 0,
+        lastSyncedAt: dashSync.lastSyncedAt || new Date().toISOString()
+    };
+}
+
 // -------------------------------------------------------------
 // PELAYAN WEB RAILWAY & PENGENDALI WEBHOOK HITPAY
 // -------------------------------------------------------------
@@ -4437,24 +4668,68 @@ function ensureHttpServer() {
 
     app.post('/api/admin/sync-chip', verifyCsrf, requireAdminAuth, async (req, res) => {
         try {
-            const chipRes = await fetchChipDashboardData(true);
+            const chipRes = await syncChipInAsiaPurchases();
             notifyAdminStream('chip_sync');
-            if (chipRes.error) {
-                return res.status(502).json({ error: chipRes.error });
-            }
             return res.json({
                 success: true,
-                transactionsCount: chipRes.transactions?.length || 0,
+                transactionsCount: chipRes.transactionsCount || 0,
                 chipClientsCount: chipRes.chipClientsCount || 0,
-                newlyActivated: chipRes.newlyActivated || 0,
+                newlyActivated: chipRes.restored || 0,
                 lastSyncedAt: chipRes.lastSyncedAt,
-                message: chipRes.newlyActivated > 0
-                    ? `Sync CHIP selesai: ${chipRes.newlyActivated} bayaran baharu diaktifkan (${chipRes.chipClientsCount || 0} pelanggan CHIP).`
-                    : `Sync CHIP selesai (${chipRes.chipClientsCount || 0} pelanggan CHIP berdaftar, ${chipRes.transactions?.length || 0} bayaran baharu disahkan).`
+                message: chipRes.restored > 0
+                    ? `Sync CHIP selesai: ${chipRes.restored} langganan berbayar dipulihkan (${chipRes.chipClientsCount || 0} pelanggan CHIP).`
+                    : `Sync CHIP selesai (${chipRes.chipClientsCount || 0} pelanggan CHIP berdaftar, ${chipRes.transactionsCount || 0} bayaran baharu disahkan).`
             });
         } catch (err) {
             return res.status(500).json({ error: err.message || 'Gagal sync CHIP In Asia.' });
         }
+    });
+
+    app.post('/api/admin/restore-subscriber', verifyCsrf, requireAdminAuth, (req, res) => {
+        const rawPhone = String(req.body?.phone || '').trim();
+        const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
+        if (!targetPhone || targetPhone.length < 6) {
+            return res.status(400).json({ error: 'Nombor WhatsApp tidak sah.' });
+        }
+        const days = Math.max(1, Math.min(3650, parseInt(req.body?.days, 10) || 30));
+        const addMs = days * 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        const users = loadUsers();
+        let targetUser = users[targetPhone] || Object.values(users).find(u => u && (u.phone === targetPhone || u.lid === targetPhone));
+
+        if (!targetUser) {
+            const finalName = formatTitleCaseName(req.body?.name || '', targetPhone);
+            targetUser = normalizeUserTiers({
+                phone: targetPhone,
+                name: finalName,
+                source: 'whatsapp',
+                status: 'ACTIVE',
+                createdAt: now,
+                registeredAt: new Date().toISOString(),
+                subscribedAt: new Date().toISOString(),
+                waExpiredAt: now + addMs,
+                expiredAt: now + addMs,
+                subscriptionExpiry: now + addMs,
+                refCode: generateReferralCode(finalName, users),
+                paidReferrals: 0,
+                totalPaidReferrals: 0,
+                refSentToExisting: true
+            });
+            users[targetPhone] = targetUser;
+        } else {
+            normalizeUserTiers(targetUser);
+            const base = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
+            targetUser.waExpiredAt = base + addMs;
+            targetUser.expiredAt = Math.max(targetUser.waExpiredAt, targetUser.ttExpiredAt || 0);
+            targetUser.subscriptionExpiry = targetUser.waExpiredAt;
+            targetUser.subscribedAt = targetUser.subscribedAt || new Date().toISOString();
+            targetUser.status = 'ACTIVE';
+        }
+        saveUsers(users);
+        return res.json({
+            success: true,
+            message: `Akses ${targetUser.phone} dipulihkan (+${days} hari, tamat ${new Date(targetUser.waExpiredAt).toLocaleDateString('ms-MY')}).`
+        });
     });
 
     app.get('/api/admin/dashboard', requireAdminAuth, async (req, res) => {
@@ -7191,8 +7466,12 @@ async function startTelegramBot() {
     }
 }
 
+backupAndMigrateLegacyDataOnStartup();
 migrateNamesAndFinancialsOnStartup();
 startBot();
+setTimeout(() => {
+    syncChipInAsiaPurchases().catch(() => {});
+}, 6000);
 if (TELEGRAM_BOT_TOKEN) {
     startTelegramBot();
 }
