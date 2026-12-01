@@ -1051,6 +1051,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           <div id="sys-pairing-box" class="code-box hidden"></div>
           <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px;">
             <button id="btn-trigger-gc" class="btn btn-secondary btn-sm" type="button">Bersihkan Memori (GC)</button>
+            <button id="btn-reset-wa" class="btn btn-danger btn-sm" type="button">Minta Kod Pairing Baru (Reset Auth)</button>
             <button id="btn-refresh-sys" class="btn btn-primary btn-sm" type="button">Segar Semula Status</button>
           </div>
           <div id="sys-alert" class="alert"></div>
@@ -1361,6 +1362,18 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           const res = await apiPost('/api/admin/system-action', { action: 'triggerGC' });
           showAlert($('sys-alert'), res.message || 'GC selesai.', 'success');
           await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('sys-alert'), err.message, 'error');
+        }
+      });
+
+      $('btn-reset-wa').addEventListener('click', async () => {
+        if (!confirm('Reset sesi WhatsApp dan jana kod pairing 8-digit baru?')) return;
+        hideAlert($('sys-alert'));
+        try {
+          const res = await apiPost('/api/admin/system-action', { action: 'resetWaSession' });
+          showAlert($('sys-alert'), res.message || 'Sesi direset.', 'success');
+          setTimeout(loadAdminDashboard, 4500);
         } catch (err) {
           showAlert($('sys-alert'), err.message, 'error');
         }

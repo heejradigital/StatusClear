@@ -1147,7 +1147,7 @@ const globalFfmpegLock = {
 function recordUploadActivity({ phone, source = 'whatsapp', mediaType = 'video', mode = 'WA', status = 'completed', note = '' }) {
     try {
         const stats = loadStats();
-        const todayMYT = getTodayMytDateString();
+        const todayMYT = getTodayMalaysiaDate();
         if (!Array.isArray(stats.recentUploads)) stats.recentUploads = [];
         if (!stats.todayUploads || stats.todayUploads.date !== todayMYT) {
             stats.todayUploads = { date: todayMYT, count: 0 };
@@ -3609,7 +3609,7 @@ function buildWebUserProfile(phone) {
     if (u) normalizeUserTiers(u);
     const isSuper = isSuperAdminSender(null, `${phone}@s.whatsapp.net`, u);
     const isSub = hasWaAccess(u, isSuper) || hasTtAccess(u, isSuper) || isSuper;
-    const daily = u ? ensureDailyFreeUsage(u) : { date: getTodayMytDateString(), videos: 0, photos: 0 };
+    const daily = u ? ensureDailyFreeUsage(u) : { date: getTodayMalaysiaDate(), videos: 0, photos: 0 };
     const expMs = u ? (u.waExpiredAt || u.expiredAt || null) : null;
     return {
         phone,
@@ -3945,7 +3945,7 @@ function ensureHttpServer() {
                 waExpiredAt: null,
                 ttExpiredAt: null,
                 subscriptionExpiry: null,
-                dailyFreeUsage: { date: getTodayMytDateString(), videos: 0, photos: 0 },
+                dailyFreeUsage: { date: getTodayMalaysiaDate(), videos: 0, photos: 0 },
                 refCode: generateReferralCode(phone, users),
                 referredBy: null,
                 paidReferrals: 0,
@@ -4142,7 +4142,7 @@ function ensureHttpServer() {
         const uniqueUsers = Object.values(usersMap).filter((u, i, arr) => u && arr.findIndex(x => x && x.phone === u.phone) === i);
         const now = Date.now();
         const stats = loadStats();
-        const todayMYT = getTodayMytDateString();
+        const todayMYT = getTodayMalaysiaDate();
 
         let webUsersCount = 0;
         let waUsersCount = 0;
@@ -4201,6 +4201,7 @@ function ensureHttpServer() {
                 botPhone: waConnectionState.phone,
                 pairingCode: waConnectionState.pairingCode,
                 qr: waConnectionState.qr,
+                lastError: waConnectionState.lastError,
                 rssMB: (mem.rss / (1024 * 1024)).toFixed(1),
                 heapMB: (mem.heapUsed / (1024 * 1024)).toFixed(1),
                 uptimeText: `${hrs} jam ${mins} minit`,
@@ -4238,7 +4239,7 @@ function ensureHttpServer() {
         }
 
         if (action === 'resetQuota') {
-            targetUser.dailyFreeUsage = { date: getTodayMytDateString(), videos: 0, photos: 0 };
+            targetUser.dailyFreeUsage = { date: getTodayMalaysiaDate(), videos: 0, photos: 0 };
             saveUsers(users);
             return res.json({ success: true, message: `Kuota percuma harian direset untuk ${targetUser.phone}.` });
         }
@@ -4256,7 +4257,7 @@ function ensureHttpServer() {
         return res.status(400).json({ error: 'Tindakan tidak dikenali.' });
     });
 
-    app.post('/api/admin/system-action', verifyCsrf, requireAdminAuth, (req, res) => {
+    app.post('/api/admin/system-action', verifyCsrf, requireAdminAuth, async (req, res) => {
         const action = String(req.body?.action || '');
         if (action === 'triggerGC') {
             if (global.gc) {
@@ -4265,6 +4266,33 @@ function ensureHttpServer() {
                 return res.json({ success: true, message: `GC selesai. RAM RSS semasa: ${(mem.rss / (1024 * 1024)).toFixed(1)} MB.` });
             }
             return res.json({ success: true, message: 'GC tidak tersedia (tiada --expose-gc).' });
+        }
+        if (action === 'resetWaSession') {
+            try {
+                if (currentSock) {
+                    try { currentSock.end(undefined); } catch {}
+                    currentSock = null;
+                }
+                if (fs.existsSync(AUTH_DIR)) {
+                    for (const entry of fs.readdirSync(AUTH_DIR)) {
+                        fs.rmSync(path.join(AUTH_DIR, entry), { recursive: true, force: true });
+                    }
+                }
+                waConnectionState = {
+                    status: 'connecting',
+                    qr: null,
+                    pairingCode: null,
+                    phone: null,
+                    connectedAt: null,
+                    lastError: null
+                };
+                setTimeout(() => {
+                    startBot().catch(err => console.error('[Admin Reset WA Error]:', err));
+                }, 500);
+                return res.json({ success: true, message: 'Sesi WhatsApp direset. Tunggu 3-5 saat dan klik Segar Semula Status untuk lihat Kod Pairing 8-digit.' });
+            } catch (err) {
+                return res.status(500).json({ error: `Gagal reset sesi WhatsApp: ${err.message}` });
+            }
         }
         return res.status(400).json({ error: 'Tindakan sistem tidak dikenali.' });
     });
