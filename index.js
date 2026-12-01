@@ -4097,6 +4097,106 @@ async function fetchChipDashboardData(force = false) {
     return runner;
 }
 
+async function recoverSubscribersFromHitPay(force = false) {
+    if (!HITPAY_API_KEY) {
+        return { configured: false, totalPayments: 0, restored: 0, updatedTx: 0 };
+    }
+    try {
+        const hitpayData = await fetchHitPayDashboardData(force);
+        const payments = Array.isArray(hitpayData.payments) ? hitpayData.payments : [];
+        const users = loadUsers();
+        const stats = loadStats();
+        if (!Array.isArray(stats.transactions)) stats.transactions = [];
+        const txSeen = new Set(stats.transactions.map(t => t.paymentId || t.invoiceRef || `${t.buyerPhone}_${t.timestamp}_${t.amount}`));
+
+        let restored = 0;
+        let usersChanged = false;
+        let txAdded = 0;
+
+        for (const p of payments) {
+            const txKey = p.paymentId || p.id || `${p.buyerPhone}_${p.timestamp}_${p.amount}`;
+            if (!txSeen.has(txKey)) {
+                txSeen.add(txKey);
+                stats.transactions.push({
+                    paymentId: p.paymentId || p.id || txKey,
+                    buyerName: formatTitleCaseName(p.buyerName, p.buyerPhone),
+                    buyerPhone: p.buyerPhone || '-',
+                    amount: p.amount,
+                    feeAmount: p.feeAmount,
+                    netAmount: p.netAmount,
+                    paymentType: p.paymentType || 'HitPay',
+                    timestamp: p.timestamp,
+                    referenceNumber: p.referenceNumber || ''
+                });
+                txAdded += 1;
+            }
+
+            const rawPhone = String(p.buyerPhone || '').trim();
+            if (!rawPhone || rawPhone === '-') continue;
+            const phone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
+            if (!phone || phone.length < 6) continue;
+
+            const paidMs = p.timestamp ? new Date(p.timestamp).getTime() : 0;
+            if (!paidMs || isNaN(paidMs)) continue;
+
+            const refParts = String(p.referenceNumber || '').split('|');
+            const days = (refParts.length >= 3 ? parseInt(refParts[2], 10) : parseInt(refParts[1], 10)) || 30;
+            const targetExpiry = paidMs + days * 24 * 60 * 60 * 1000;
+            const cleanName = p.buyerName && !isGenericDisplayName(p.buyerName) ? formatTitleCaseName(p.buyerName, phone) : '';
+
+            let u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone);
+            if (!u) {
+                const finalName = cleanName || phone;
+                u = normalizeUserTiers({
+                    phone,
+                    name: finalName,
+                    realName: cleanName || null,
+                    source: phone.startsWith('tg_') ? 'telegram' : 'whatsapp',
+                    status: targetExpiry > Date.now() ? 'ACTIVE' : 'EXPIRED',
+                    createdAt: paidMs,
+                    registeredAt: new Date(paidMs).toISOString(),
+                    subscribedAt: new Date(paidMs).toISOString(),
+                    waExpiredAt: targetExpiry,
+                    expiredAt: targetExpiry,
+                    subscriptionExpiry: targetExpiry,
+                    refCode: generateReferralCode(finalName, users),
+                    paidReferrals: 0,
+                    totalPaidReferrals: 0,
+                    refSentToExisting: true
+                });
+                users[phone] = u;
+                restored += 1;
+                usersChanged = true;
+            } else {
+                normalizeUserTiers(u);
+                if (cleanName && (!u.realName || isGenericDisplayName(u.name))) {
+                    u.realName = cleanName;
+                    u.name = cleanName;
+                    usersChanged = true;
+                }
+                const curExp = Math.max(u.waExpiredAt || 0, u.expiredAt || 0, u.subscriptionExpiry || 0);
+                if (targetExpiry > curExp) {
+                    u.waExpiredAt = targetExpiry;
+                    u.expiredAt = Math.max(targetExpiry, u.ttExpiredAt || 0);
+                    u.subscriptionExpiry = targetExpiry;
+                    u.subscribedAt = u.subscribedAt || new Date(paidMs).toISOString();
+                    if (targetExpiry > Date.now()) u.status = 'ACTIVE';
+                    restored += 1;
+                    usersChanged = true;
+                }
+            }
+        }
+
+        if (usersChanged) saveUsers(users);
+        if (txAdded > 0) saveStats(stats);
+        console.log(`[HitPay Recovery] Disemak ${payments.length} transaksi HitPay -> ${restored} ahli dipulihkan/dikemaskini, ${txAdded} transaksi disimpan.`);
+        return { configured: true, totalPayments: payments.length, restored, updatedTx: txAdded };
+    } catch (err) {
+        console.error('[HitPay Recovery Error]:', err.message);
+        return { configured: true, totalPayments: 0, restored: 0, updatedTx: 0, error: err.message };
+    }
+}
+
 async function syncChipInAsiaPurchases() {
     if (!CHIP_API_KEY) {
         return { success: false, synced: 0, restored: 0, message: 'CHIP_API_KEY belum dikonfigurasikan.' };
@@ -4668,20 +4768,23 @@ function ensureHttpServer() {
 
     app.post('/api/admin/sync-chip', verifyCsrf, requireAdminAuth, async (req, res) => {
         try {
-            const chipRes = await syncChipInAsiaPurchases();
+            const [chipRes, hpRes] = await Promise.all([
+                syncChipInAsiaPurchases(),
+                recoverSubscribersFromHitPay(true)
+            ]);
             notifyAdminStream('chip_sync');
+            const totalRestored = (chipRes.restored || 0) + (hpRes.restored || 0);
             return res.json({
                 success: true,
-                transactionsCount: chipRes.transactionsCount || 0,
+                transactionsCount: (chipRes.transactionsCount || 0) + (hpRes.totalPayments || 0),
                 chipClientsCount: chipRes.chipClientsCount || 0,
-                newlyActivated: chipRes.restored || 0,
+                hitpayPaymentsCount: hpRes.totalPayments || 0,
+                newlyActivated: totalRestored,
                 lastSyncedAt: chipRes.lastSyncedAt,
-                message: chipRes.restored > 0
-                    ? `Sync CHIP selesai: ${chipRes.restored} langganan berbayar dipulihkan (${chipRes.chipClientsCount || 0} pelanggan CHIP).`
-                    : `Sync CHIP selesai (${chipRes.chipClientsCount || 0} pelanggan CHIP berdaftar, ${chipRes.transactionsCount || 0} bayaran baharu disahkan).`
+                message: `Sync selesai: ${hpRes.totalPayments || 0} transaksi HitPay & ${chipRes.chipClientsCount || 0} pelanggan CHIP disemak (${totalRestored} ahli dipulihkan).`
             });
         } catch (err) {
-            return res.status(500).json({ error: err.message || 'Gagal sync CHIP In Asia.' });
+            return res.status(500).json({ error: err.message || 'Gagal sync CHIP/HitPay.' });
         }
     });
 
@@ -4739,7 +4842,10 @@ function ensureHttpServer() {
         const now = Date.now();
         const stats = loadStats();
         const todayMYT = getTodayMalaysiaDate();
-        const chipData = await fetchChipDashboardData(false);
+        const [chipData, hitpayData] = await Promise.all([
+            fetchChipDashboardData(false),
+            fetchHitPayDashboardData(false)
+        ]);
 
         let webUsersCount = 0;
         let waUsersCount = 0;
@@ -4766,10 +4872,14 @@ function ensureHttpServer() {
             };
         }).sort((a, b) => Number(b.isActive) - Number(a.isActive));
 
-        // Merge CHIP live transactions + local stats.transactions (deduplicated)
+        // Merge CHIP live transactions + HitPay live payments + local stats.transactions (deduplicated)
         const txSeen = new Set();
         const mergedTransactions = [];
-        for (const tx of [...(chipData.transactions || []), ...(Array.isArray(stats.transactions) ? stats.transactions : [])]) {
+        for (const tx of [
+            ...(chipData.transactions || []),
+            ...(hitpayData.payments || []),
+            ...(Array.isArray(stats.transactions) ? stats.transactions : [])
+        ]) {
             const key = tx.paymentId || tx.invoiceRef || `${tx.buyerPhone}_${tx.timestamp}_${tx.amount}`;
             if (txSeen.has(key)) continue;
             txSeen.add(key);
@@ -7470,6 +7580,7 @@ backupAndMigrateLegacyDataOnStartup();
 migrateNamesAndFinancialsOnStartup();
 startBot();
 setTimeout(() => {
+    recoverSubscribersFromHitPay(true).catch(() => {});
     syncChipInAsiaPurchases().catch(() => {});
 }, 6000);
 if (TELEGRAM_BOT_TOKEN) {
