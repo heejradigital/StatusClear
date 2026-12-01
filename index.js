@@ -125,6 +125,7 @@ const PROCESSED_PAYMENTS_FILE = path.join(DATA_DIR, 'hitpay_processed.json');
 const LEGACY_MEMBERS_FILE = path.join(AUTH_DIR, 'members.json');
 const ROOT_MEMBERS_FILE = path.join(__dirname, 'members.json');
 const STATS_FILE = path.join(DATA_DIR, 'stats.json');
+const PERSISTENT_STATS_FILE = path.join(AUTH_DIR, 'stats.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 
 // Pembersihan Direktori Sementara Semasa Pelancaran Bot
@@ -192,6 +193,9 @@ function loadStats() {
         if (fs.existsSync(STATS_FILE)) {
             return JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
         }
+        if (AUTH_DIR && fs.existsSync(PERSISTENT_STATS_FILE)) {
+            return JSON.parse(fs.readFileSync(PERSISTENT_STATS_FILE, 'utf8'));
+        }
     } catch (e) {}
     return {
         videosProcessed: 0,
@@ -203,6 +207,9 @@ function loadStats() {
 function saveStats(stats) {
     try {
         fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2));
+        if (AUTH_DIR && fs.existsSync(AUTH_DIR)) {
+            try { fs.writeFileSync(PERSISTENT_STATS_FILE, JSON.stringify(stats, null, 2)); } catch {}
+        }
         if (typeof notifyAdminStream === 'function') notifyAdminStream('stats');
     } catch (e) {}
 }
@@ -3804,21 +3811,36 @@ async function fetchChipDashboardData(force = false) {
     const runner = (async () => {
         const transactions = [];
         let newlyActivated = 0;
+        let lastApiError = null;
         try {
-            let nextUrl = `${CHIP_API_URL}?brand_id=${encodeURIComponent(CHIP_BRAND_ID)}`;
+            let nextUrl = `${CHIP_API_URL}?status=paid`;
             let pageCount = 0;
             const processed = loadProcessedPayments();
 
-            while (nextUrl && pageCount < 4) {
+            while (nextUrl && pageCount < 5) {
                 pageCount += 1;
-                const resp = await fetch(nextUrl, {
+                let resp = await fetch(nextUrl, {
                     method: 'GET',
                     headers: {
                         'Authorization': `Bearer ${CHIP_API_KEY}`,
                         'Accept': 'application/json'
                     }
                 });
-                if (!resp.ok) break;
+                if (!resp.ok && pageCount === 1 && nextUrl.includes('?status=paid')) {
+                    resp = await fetch(CHIP_API_URL, {
+                        method: 'GET',
+                        headers: {
+                            'Authorization': `Bearer ${CHIP_API_KEY}`,
+                            'Accept': 'application/json'
+                        }
+                    });
+                }
+                if (!resp.ok) {
+                    const errTxt = await resp.text().catch(() => '');
+                    lastApiError = `CHIP API ${resp.status}: ${errTxt.slice(0, 180)}`;
+                    console.error('[CHIP Dashboard Sync]', lastApiError);
+                    break;
+                }
                 const json = await resp.json();
                 const results = Array.isArray(json.results) ? json.results : (Array.isArray(json) ? json : []);
 
@@ -3882,7 +3904,8 @@ async function fetchChipDashboardData(force = false) {
                 configured: true,
                 transactions,
                 newlyActivated,
-                lastSyncedAt: new Date().toISOString()
+                lastSyncedAt: new Date().toISOString(),
+                error: lastApiError
             };
             chipDashboardCache.data = result;
             chipDashboardCache.fetchedAt = Date.now();
@@ -4385,6 +4408,9 @@ function ensureHttpServer() {
         try {
             const chipRes = await fetchChipDashboardData(true);
             notifyAdminStream('chip_sync');
+            if (chipRes.error) {
+                return res.status(502).json({ error: chipRes.error });
+            }
             return res.json({
                 success: true,
                 transactionsCount: chipRes.transactions?.length || 0,
@@ -4646,7 +4672,9 @@ function ensureHttpServer() {
                     currentSock = null;
                 }
                 if (fs.existsSync(AUTH_DIR)) {
+                    const keepFiles = new Set(['users.json', 'members.json', 'stats.json', 'config.json', 'hitpay_processed.json']);
                     for (const entry of fs.readdirSync(AUTH_DIR)) {
+                        if (keepFiles.has(entry)) continue;
                         fs.rmSync(path.join(AUTH_DIR, entry), { recursive: true, force: true });
                     }
                 }
