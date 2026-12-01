@@ -22,6 +22,7 @@ const {
     downloadMediaMessage,
     Browsers,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     proto
 } = require('@whiskeysockets/baileys');
@@ -4476,9 +4477,12 @@ async function startBot() {
     }
 
     try {
-    applyPendingUserMigrations();
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    const { version } = await fetchLatestBaileysVersion();
+        applyPendingUserMigrations();
+        const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+        const verRes = await (typeof fetchLatestWaWebVersion === 'function'
+            ? fetchLatestWaWebVersion({}).catch(() => fetchLatestBaileysVersion())
+            : fetchLatestBaileysVersion());
+        const version = verRes.version;
 
     const pairingNumber = (process.env.PAIRING_NUMBER || '601157270564').replace(/\D/g, '');
 
@@ -4555,13 +4559,13 @@ async function startBot() {
         }
 
         if (connection === 'close') {
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
             waConnectionState.status = 'disconnected';
-            waConnectionState.lastError = lastDisconnect?.error?.message || null;
+            waConnectionState.lastError = `${lastDisconnect?.error?.message || 'Connection Closed'}${statusCode ? ` (code ${statusCode})` : ''}`;
             if (isShuttingDown) {
                 console.log('[Sambungan Ditutup] Penutupan kemas (SIGTERM/SIGINT). Tidak menyambung semula.');
                 return;
             }
-            const statusCode = lastDisconnect?.error?.output?.statusCode;
             const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
             console.log(`[Sambungan Terputus] Kod status: ${statusCode}. Memulakan semula: ${shouldReconnect}`);
 
