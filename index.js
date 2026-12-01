@@ -3703,7 +3703,7 @@ self.addEventListener('fetch', (e) => {
 });
 `;
 
-const { FRONT_WEB_HTML, ADMIN_WEB_HTML } = require('./web_views');
+const { FRONT_WEB_HTML, ADMIN_WEB_HTML, PRIVACY_HTML, TERMS_HTML } = require('./web_views');
 
 // -------------------------------------------------------------
 // OWASP TOP 10 SECURITY, OTP, SESSION & UPLOAD HELPERS
@@ -4425,6 +4425,9 @@ function ensureHttpServer() {
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
         res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        if (isHttpsRequest(req)) {
+            res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        }
         res.setHeader(
             'Content-Security-Policy',
             "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
@@ -4478,6 +4481,16 @@ function ensureHttpServer() {
     app.get('/admin', (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.status(200).type('html').send(ADMIN_WEB_HTML);
+    });
+
+    // Malaysian PDPA 2010 Privacy & Terms Standalone Routes
+    app.get('/privacy', (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.status(200).type('html').send(PRIVACY_HTML);
+    });
+    app.get('/terms', (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.status(200).type('html').send(TERMS_HTML);
     });
 
     // PWA Manifest, Service Worker & Health Check
