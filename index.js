@@ -4462,12 +4462,31 @@ function ensureHttpServer() {
 // -------------------------------------------------------------
 // FUNGSI UTAMA PELANCARAN BOT BAILEYS
 // -------------------------------------------------------------
+let isStartingBot = false;
+let reconnectTimer = null;
+let reconnectBackoffMs = 5000;
+let hitpayPollerStarted = false;
+
 async function startBot() {
+    if (isShuttingDown || isStartingBot) return;
+    isStartingBot = true;
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    try {
     applyPendingUserMigrations();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
     const pairingNumber = (process.env.PAIRING_NUMBER || '601157270564').replace(/\D/g, '');
+
+    if (currentSock) {
+        try { currentSock.ev.removeAllListeners(); } catch {}
+        try { currentSock.end(undefined); } catch {}
+        currentSock = null;
+    }
 
     const sock = makeWASocket({
         version,
@@ -4476,7 +4495,7 @@ async function startBot() {
             keys: makeCacheableSignalKeyStore(state.keys, logger)
         },
         logger,
-        printQRInTerminal: !pairingNumber,
+        printQRInTerminal: false,
         browser: Browsers.ubuntu('Chrome'),
         syncFullHistory: false,
         markOnlineOnConnect: false,
@@ -4495,40 +4514,44 @@ async function startBot() {
     currentSock = sock;
     ensureHttpServer();
 
-    // Auto-Sync Watchdog: Periksa bayaran HitPay secara berkala
-    if (HITPAY_API_KEY) {
+    // Auto-Sync Watchdog: Periksa bayaran HitPay secara berkala (daftar sekali sahaja)
+    if (HITPAY_API_KEY && !hitpayPollerStarted) {
+        hitpayPollerStarted = true;
         setTimeout(() => syncHitPayPayments(), 8000);
         setInterval(() => syncHitPayPayments(), 60000);
     }
 
     sock.ev.on('creds.update', saveCreds);
 
-    if (pairingNumber && !sock.authState.creds.registered) {
-        setTimeout(async () => {
-            try {
-                const code = await sock.requestPairingCode(pairingNumber);
-                waConnectionState.pairingCode = code;
-                waConnectionState.status = 'pairing';
-                console.log(`\n=============================================`);
-                console.log(`🔑 Your WhatsApp 8-Digit Pairing Code: ${code}`);
-                console.log(`=============================================\n`);
-            } catch (err) {
-                waConnectionState.lastError = err.message;
-                console.error('[Pairing Code Error]:', err);
-            }
-        }, 3000);
-    }
+    let pairingRequestedForSock = false;
 
     sock.ev.on('connection.update', async (update) => {
+        if (currentSock !== sock) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
             waConnectionState.qr = qr;
-            waConnectionState.status = 'qr';
-        }
-        if (qr && !pairingNumber) {
-            console.log('\n[WhatsApp QR] Sila imbas kod QR di bawah:');
-            qrcode.generate(qr, { small: true });
+            if (pairingNumber && !sock.authState.creds.registered) {
+                if (!pairingRequestedForSock) {
+                    pairingRequestedForSock = true;
+                    try {
+                        const code = await sock.requestPairingCode(pairingNumber);
+                        waConnectionState.pairingCode = code;
+                        waConnectionState.status = 'pairing';
+                        waConnectionState.lastError = null;
+                        console.log(`\n=============================================`);
+                        console.log(`🔑 Your WhatsApp 8-Digit Pairing Code: ${code}`);
+                        console.log(`=============================================\n`);
+                    } catch (err) {
+                        waConnectionState.lastError = err.message;
+                        console.error('[Pairing Code Error]:', err);
+                    }
+                }
+            } else {
+                waConnectionState.status = 'qr';
+                console.log('\n[WhatsApp QR] Sila imbas kod QR di bawah:');
+                qrcode.generate(qr, { small: true });
+            }
         }
 
         if (connection === 'close') {
@@ -4543,11 +4566,20 @@ async function startBot() {
             console.log(`[Sambungan Terputus] Kod status: ${statusCode}. Memulakan semula: ${shouldReconnect}`);
 
             if (shouldReconnect) {
-                setTimeout(() => startBot(), 3000);
+                const delayMs = sock.authState.creds.registered ? reconnectBackoffMs : Math.max(15000, reconnectBackoffMs);
+                reconnectBackoffMs = Math.min(60000, Math.round(reconnectBackoffMs * 1.5));
+                console.log(`[Sambung Semula] Menunggu ${(delayMs / 1000).toFixed(0)}s sebelum cubaan seterusnya...`);
+                if (!reconnectTimer) {
+                    reconnectTimer = setTimeout(() => {
+                        reconnectTimer = null;
+                        startBot();
+                    }, delayMs);
+                }
             } else {
-                console.log('Sesi log keluar dikesan. Sila padamkan auth_info dan log masuk semula.');
+                console.log('Sesi log keluar dikesan. Gunakan /admin -> Minta Kod Pairing Baru untuk log masuk semula.');
             }
         } else if (connection === 'open') {
+            reconnectBackoffMs = 5000;
             waConnectionState.status = 'connected';
             waConnectionState.qr = null;
             waConnectionState.pairingCode = null;
@@ -5968,6 +6000,18 @@ async function startBot() {
             }
         }
     });
+    } catch (err) {
+        console.error('[startBot Error]:', err);
+        waConnectionState.lastError = err.message;
+        if (!isShuttingDown && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                startBot();
+            }, 15000);
+        }
+    } finally {
+        isStartingBot = false;
+    }
 }
 
 // =====================================================================
