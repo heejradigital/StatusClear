@@ -783,32 +783,68 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Clear Status — Panel Admin</title>
+  <title>Clear Status — SaaS Admin Console</title>
   <meta name="theme-color" content="#0A0B08">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <style>
     ${SHARED_THEME_CSS}
+    body { padding-bottom: 92px; }
+    @media (min-width: 768px) { body { padding-bottom: 32px; } }
+    .shell { max-width: 1120px; }
+    .topbar {
+      position: sticky;
+      top: 10px;
+      z-index: 90;
+      margin-bottom: 20px;
+    }
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      background: rgba(74, 222, 128, 0.12);
+      color: #4ADE80;
+      border: 1px solid rgba(74, 222, 128, 0.3);
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4ADE80;
+      box-shadow: 0 0 8px #4ADE80;
+      animation: pulseLive 1.8s infinite;
+    }
+    @keyframes pulseLive {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
     .login-wrap {
-      min-height: calc(100vh - 120px);
+      min-height: calc(100vh - 140px);
       display: flex;
       align-items: center;
       justify-content: center;
     }
     .login-card { width: 100%; max-width: 420px; }
-    .tabs {
-      display: flex;
+
+    /* Desktop Top Tabs */
+    .desktop-tabs {
+      display: none;
       gap: 8px;
-      overflow-x: auto;
       padding: 6px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 999px;
-      margin-bottom: 18px;
-      scrollbar-width: none;
+      margin-bottom: 20px;
     }
-    .tabs::-webkit-scrollbar { display: none; }
+    @media (min-width: 768px) {
+      .desktop-tabs { display: flex; }
+    }
     .tab-btn {
       flex: 1;
       white-space: nowrap;
@@ -818,32 +854,128 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
       font-family: inherit;
       font-size: 13px;
       font-weight: 700;
-      padding: 10px 16px;
+      padding: 11px 16px;
       border-radius: 999px;
       cursor: pointer;
-      transition: background 0.2s ease, color 0.2s ease;
+      transition: all 0.2s ease;
     }
     .tab-btn.active {
       background: var(--lime);
       color: #0A0B08;
       box-shadow: 0 4px 16px rgba(198, 255, 0, 0.3);
     }
-    .stat-card {
+
+    /* Mobile Floating Pill Bottom Nav */
+    .mobile-nav {
+      position: fixed;
+      bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 24px);
+      max-width: 440px;
+      background: rgba(18, 20, 16, 0.92);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 100;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
+    }
+    @media (min-width: 768px) {
+      .mobile-nav { display: none; }
+    }
+    .mnav-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 8px 6px;
+      border-radius: 999px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .mnav-btn.active {
+      background: var(--lime);
+      color: #0A0B08;
+      box-shadow: 0 0 18px rgba(198, 255, 0, 0.35);
+    }
+    .mnav-btn svg { width: 17px; height: 17px; }
+
+    /* KPI Cards */
+    .kpi-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .kpi-card.accent {
+      border-color: var(--border-strong);
+      background: linear-gradient(160deg, rgba(198, 255, 0, 0.1) 0%, rgba(20, 22, 18, 0.98) 65%);
     }
     .stat-label { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
-    .stat-val { font-size: 26px; font-weight: 800; color: var(--text); margin-top: 6px; letter-spacing: -0.02em; }
-    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .stat-val { font-size: clamp(22px, 3vw, 28px); font-weight: 800; color: var(--text); letter-spacing: -0.02em; }
+    .stat-sub { font-size: 12px; color: var(--muted); }
+
+    /* 7-Day Spark Chart */
+    .chart-bars {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+      align-items: end;
+      height: 120px;
+      margin-top: 16px;
+      padding-top: 12px;
+    }
+    .chart-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+      justify-content: flex-end;
+    }
+    .chart-bar-bg {
+      width: 100%;
+      max-width: 34px;
+      height: 82px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.05);
+      display: flex;
+      align-items: flex-end;
+      overflow: hidden;
+    }
+    .chart-bar-fill {
+      width: 100%;
+      background: linear-gradient(180deg, #C6FF00 0%, rgba(198, 255, 0, 0.45) 100%);
+      border-radius: 8px;
+      min-height: 4px;
+      transition: height 0.3s ease;
+    }
+    .chart-lbl { font-size: 10px; color: var(--muted); font-weight: 600; }
+    .chart-val { font-size: 10px; color: #D8DEC9; font-weight: 700; }
+
+    /* Toolbar & Responsive List/Table */
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
       margin-bottom: 14px;
     }
-    .toolbar .input { flex: 1; min-width: 200px; padding: 10px 14px; font-size: 13px; }
+    .toolbar .input { flex: 1; min-width: 190px; padding: 10px 14px; font-size: 13px; }
     .select-input {
       background: var(--surface-2);
       border: 1px solid rgba(255, 255, 255, 0.12);
@@ -855,36 +987,68 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
       font-weight: 600;
       outline: none;
     }
-    .table-wrap { overflow-x: auto; }
+    .desktop-table-wrap { display: none; overflow-x: auto; }
+    .mobile-cards-wrap { display: grid; gap: 10px; }
+    @media (min-width: 768px) {
+      .desktop-table-wrap { display: block; }
+      .mobile-cards-wrap { display: none; }
+    }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); vertical-align: middle; }
     th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .m-card {
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .m-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .m-card-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
     .action-group { display: flex; flex-wrap: wrap; gap: 6px; }
-    .kv-list { display: grid; gap: 10px; margin-top: 12px; }
-    .kv-row {
+    .pager {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
-      padding: 12px 14px;
-      background: var(--surface-2);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: var(--radius-sm);
-      font-size: 13px;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Sub-tabs & KV & Modal */
+    .subtabs { display: inline-flex; gap: 6px; background: var(--surface-2); padding: 4px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.08); }
+    .subtab-btn {
+      border: none; background: transparent; color: var(--muted); font-family: inherit; font-size: 12px; font-weight: 700;
+      padding: 7px 14px; border-radius: 999px; cursor: pointer;
+    }
+    .subtab-btn.active { background: var(--lime); color: #0A0B08; }
+    .kv-list { display: grid; gap: 10px; margin-top: 12px; }
+    .kv-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 12px 14px; background: var(--surface-2); border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius-sm); font-size: 13px;
     }
     .kv-row span:first-child { color: var(--muted); }
-    .kv-row strong { color: var(--text); }
     .code-box {
-      margin-top: 12px;
-      padding: 14px;
-      background: var(--surface-2);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-sm);
-      font-family: monospace;
-      font-size: 13px;
-      word-break: break-all;
-      color: var(--lime);
+      margin-top: 12px; padding: 14px; background: var(--surface-2); border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm); font-family: monospace; font-size: 13px; word-break: break-all; color: var(--lime);
     }
+    .ram-bar { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 10px; }
+    .ram-fill { height: 100%; background: var(--lime); transition: width 0.3s ease; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200;
+    }
+    .modal-card { width: 100%; max-width: 420px; }
+    .feed-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px;
+    }
+    .feed-row:last-child { border-bottom: none; }
   </style>
 </head>
 <body>
@@ -892,11 +1056,13 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <span>Clear Status Admin</span>
+        <span>Clear Status</span>
+        <span id="live-indicator" class="live-pill hidden"><span class="live-dot"></span>LIVE</span>
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
-        <a href="/" class="btn btn-secondary btn-sm">Portal Web</a>
-        <button id="admin-logout-btn" class="btn btn-danger btn-sm hidden" type="button">Log Keluar</button>
+        <button id="topbar-sync-chip-btn" class="btn btn-secondary btn-sm hidden" type="button">Sync CHIP</button>
+        <a href="/" class="btn btn-secondary btn-sm">Portal</a>
+        <button id="admin-logout-btn" class="btn btn-danger btn-sm hidden" type="button">Keluar</button>
       </div>
     </header>
 
@@ -905,7 +1071,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
       <section class="card login-card">
         <div class="section-label">Akses Terhad</div>
         <h2>Log Masuk Admin</h2>
-        <p class="sub" style="margin-top:6px;">Masukkan Kod Akses Admin untuk mengurus pengguna, kuota, transaksi CHIP Asia dan bot WhatsApp.</p>
+        <p class="sub" style="margin-top:6px;">Masukkan Kod Akses Admin untuk mengurus ahli, jualan CHIP Asia dan bot WhatsApp secara real-time.</p>
         <div style="margin-top:16px;">
           <label class="field-label" for="admin-code-input">Kod Akses Admin</label>
           <input id="admin-code-input" class="input" type="password" autocomplete="current-password" placeholder="Masukkan kod akses...">
@@ -915,51 +1081,74 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
       </section>
     </main>
 
-    <!-- AUTHENTICATED TABBED ADMIN PANEL -->
+    <!-- AUTHENTICATED SAAS ADMIN PANEL -->
     <main id="admin-panel-view" class="hidden">
-      <nav class="tabs" role="tablist">
+      <nav class="desktop-tabs" role="tablist">
         <button class="tab-btn active" data-tab="overview" type="button">Ringkasan</button>
-        <button class="tab-btn" data-tab="users" type="button">Pengguna &amp; Web Login</button>
-        <button class="tab-btn" data-tab="activity" type="button">Log Upload &amp; Transaksi</button>
+        <button class="tab-btn" data-tab="users" type="button">Ahli &amp; Web Login</button>
+        <button class="tab-btn" data-tab="finance" type="button">Kewangan CHIP &amp; Log</button>
         <button class="tab-btn" data-tab="system" type="button">Bot &amp; Sistem</button>
       </nav>
 
       <!-- TAB 1: RINGKASAN -->
       <section id="tab-overview" class="tab-pane">
         <div class="grid-4">
-          <div class="stat-card">
-            <div class="stat-label">Jumlah Pengguna</div>
-            <div class="stat-val" id="ov-total-users">0</div>
-            <div class="stat-sub" id="ov-user-breakdown">WA: 0 &bull; Web: 0</div>
+          <div class="kpi-card accent">
+            <div class="stat-label">Hasil Bersih CHIP</div>
+            <div class="stat-val" id="ov-net-rev" style="color:var(--lime);">RM0.00</div>
+            <div class="stat-sub" id="ov-gross-rev">Kasar: RM0.00 (0 order)</div>
           </div>
-          <div class="stat-card">
-            <div class="stat-label">Langganan Aktif</div>
-            <div class="stat-val" id="ov-active-subs" style="color:var(--lime);">0</div>
-            <div class="stat-sub">Pelan RM11.99 / 30 Hari</div>
+          <div class="kpi-card">
+            <div class="stat-label">Hasil Hari Ini</div>
+            <div class="stat-val" id="ov-today-rev">RM0.00</div>
+            <div class="stat-sub" id="ov-chip-sync">CHIP Asia Live</div>
           </div>
-          <div class="stat-card">
+          <div class="kpi-card">
+            <div class="stat-label">Ahli Aktif</div>
+            <div class="stat-val" id="ov-active-subs">0</div>
+            <div class="stat-sub" id="ov-total-users">Daripada 0 pengguna (WA: 0 • Web: 0)</div>
+          </div>
+          <div class="kpi-card">
             <div class="stat-label">Muat Naik Hari Ini</div>
             <div class="stat-val" id="ov-today-uploads">0</div>
-            <div class="stat-sub" id="ov-queue-info">Giliran aktif: 0</div>
+            <div class="stat-sub" id="ov-bot-inline">Bot: -</div>
           </div>
-          <div class="stat-card">
-            <div class="stat-label">Status Bot WhatsApp</div>
-            <div class="stat-val" id="ov-bot-status" style="font-size:18px; margin-top:10px;">-</div>
-            <div class="stat-sub" id="ov-bot-phone">-</div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div>
+                <div class="section-label" style="margin:0;">Prestasi 7 Hari</div>
+                <h2>Trend Jualan CHIP (RM)</h2>
+              </div>
+              <span class="pill-badge">MYT</span>
+            </div>
+            <div id="rev-chart-bars" class="chart-bars"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-label">Suapan Real-Time</div>
+            <h2>Bayaran &amp; Upload Terkini</h2>
+            <div id="live-activity-feed" style="margin-top:10px;"></div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: PENGGUNA & WEB LOGIN -->
+      <!-- TAB 2: AHLI & WEB LOGIN -->
       <section id="tab-users" class="tab-pane hidden">
         <div class="card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
             <div>
-              <div class="section-label" style="margin:0;">Pangkalan Data Bersama (DATA_DIR)</div>
-              <h2>Senarai Pengguna &amp; Web Login</h2>
+              <div class="section-label" style="margin:0;">Skala 1M+ Pengguna (DATA_DIR)</div>
+              <h2>Pengurusan Ahli &amp; Web Login</h2>
             </div>
-            <button id="refresh-users-btn" class="btn btn-secondary btn-sm" type="button">Muat Semula</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="open-add-member-btn" class="btn btn-primary btn-sm" type="button">+ Tambah Ahli</button>
+              <button id="refresh-users-btn" class="btn btn-secondary btn-sm" type="button">Muat Semula</button>
+            </div>
           </div>
+
           <div class="toolbar">
             <input id="user-search-input" class="input" type="search" placeholder="Cari nombor telefon atau nama...">
             <select id="user-source-filter" class="select-input">
@@ -973,62 +1162,101 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
               <option value="free">Percuma</option>
             </select>
           </div>
+
           <div id="users-alert" class="alert" style="margin-bottom:10px;"></div>
-          <div class="table-wrap">
+
+          <div id="users-mobile-cards" class="mobile-cards-wrap"></div>
+
+          <div class="desktop-table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Telefon</th>
+                  <th>Telefon / Nama</th>
                   <th>Sumber</th>
                   <th>Status</th>
                   <th>Tamat Tempoh</th>
                   <th>Kuota Percuma</th>
-                  <th>Log Masuk Web</th>
+                  <th>Log Web</th>
                   <th>Tindakan</th>
                 </tr>
               </thead>
               <tbody id="users-table-body"></tbody>
             </table>
           </div>
+
+          <div class="pager">
+            <span id="users-pager-info">Menunjukkan 0 ahli</span>
+            <div style="display:flex; gap:8px;">
+              <button id="users-prev-btn" class="btn btn-secondary btn-sm" type="button">Sebelum</button>
+              <button id="users-next-btn" class="btn btn-secondary btn-sm" type="button">Seterusnya</button>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- TAB 3: LOG UPLOAD & TRANSAKSI -->
-      <section id="tab-activity" class="tab-pane hidden">
-        <div class="grid-2">
-          <div class="card">
-            <div class="section-label">Aktiviti Terkini</div>
-            <h2>Log Muat Naik (Web &amp; Bot)</h2>
-            <div class="table-wrap" style="margin-top:12px;">
+      <!-- TAB 3: KEWANGAN CHIP & LOG -->
+      <section id="tab-finance" class="tab-pane hidden">
+        <div class="grid-3" style="margin-bottom:16px;">
+          <div class="kpi-card accent">
+            <div class="stat-label">Jumlah Kutipan Kasar</div>
+            <div class="stat-val" id="fin-gross" style="color:var(--lime);">RM0.00</div>
+            <div class="stat-sub" id="fin-orders">0 transaksi berjaya</div>
+          </div>
+          <div class="kpi-card">
+            <div class="stat-label">Anggaran Caj CHIP</div>
+            <div class="stat-val" id="fin-fees">RM0.00</div>
+            <div class="stat-sub">FPX / Kad / eWallet</div>
+          </div>
+          <div class="kpi-card">
+            <div class="stat-label">Hasil Bersih</div>
+            <div class="stat-val" id="fin-net">RM0.00</div>
+            <div class="stat-sub" id="fin-sync-time">Belum diselaraskan</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div class="subtabs">
+              <button type="button" class="subtab-btn active" data-subtab="tx">Transaksi CHIP Asia</button>
+              <button type="button" class="subtab-btn" data-subtab="uploads">Log Upload Media</button>
+            </div>
+            <button id="btn-sync-chip" class="btn btn-primary btn-sm" type="button">Sync CHIP Sekarang</button>
+          </div>
+          <div id="finance-alert" class="alert" style="margin-bottom:10px;"></div>
+
+          <div id="subtab-tx">
+            <div id="tx-mobile-cards" class="mobile-cards-wrap"></div>
+            <div class="desktop-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tarikh</th>
+                    <th>Pelanggan</th>
+                    <th>Kasar</th>
+                    <th>Caj</th>
+                    <th>Bersih</th>
+                    <th>Kaedah</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="subtab-uploads" class="hidden">
+            <div id="uploads-mobile-cards" class="mobile-cards-wrap"></div>
+            <div class="desktop-table-wrap">
               <table>
                 <thead>
                   <tr>
                     <th>Masa</th>
                     <th>Telefon</th>
                     <th>Sumber</th>
-                    <th>Jenis</th>
+                    <th>Jenis / Mod</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody id="uploads-table-body"></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="section-label">CHIP In Asia</div>
-            <h2>Transaksi Bayaran Disahkan</h2>
-            <div class="table-wrap" style="margin-top:12px;">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Tarikh</th>
-                    <th>Pelanggan</th>
-                    <th>Jumlah</th>
-                    <th>Kaedah</th>
-                  </tr>
-                </thead>
-                <tbody id="tx-table-body"></tbody>
               </table>
             </div>
           </div>
@@ -1043,11 +1271,12 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           <div class="kv-list">
             <div class="kv-row"><span>Status Sambungan Bot</span><strong id="sys-wa-status">-</strong></div>
             <div class="kv-row"><span>Nombor Bot</span><strong id="sys-wa-phone">-</strong></div>
-            <div class="kv-row"><span>Memori Pelayan (RSS)</span><strong id="sys-ram">-</strong></div>
+            <div class="kv-row"><span>Memori Pelayan (RSS / Heap)</span><strong id="sys-ram">-</strong></div>
             <div class="kv-row"><span>Masa Operasi (Uptime)</span><strong id="sys-uptime">-</strong></div>
-            <div class="kv-row"><span>CHIP In Asia</span><strong id="sys-chip">-</strong></div>
+            <div class="kv-row"><span>CHIP In Asia API</span><strong id="sys-chip">-</strong></div>
             <div class="kv-row"><span>FFmpeg Lock / Giliran</span><strong id="sys-queue">-</strong></div>
           </div>
+          <div class="ram-bar"><div id="sys-ram-fill" class="ram-fill" style="width:0%;"></div></div>
           <div id="sys-pairing-box" class="code-box hidden"></div>
           <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px;">
             <button id="btn-trigger-gc" class="btn btn-secondary btn-sm" type="button">Bersihkan Memori (GC)</button>
@@ -1060,10 +1289,60 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
     </main>
   </div>
 
+  <!-- MOBILE BOTTOM FLOATING PILL NAV -->
+  <nav id="mobile-bottom-nav" class="mobile-nav hidden">
+    <button class="mnav-btn active" data-tab="overview" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+      <span>Ringkasan</span>
+    </button>
+    <button class="mnav-btn" data-tab="users" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>Ahli</span>
+    </button>
+    <button class="mnav-btn" data-tab="finance" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>Kewangan</span>
+    </button>
+    <button class="mnav-btn" data-tab="system" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Sistem</span>
+    </button>
+  </nav>
+
+  <!-- ADD MEMBER MODAL -->
+  <div id="add-member-modal" class="modal-backdrop hidden">
+    <section class="card modal-card">
+      <div class="section-label">Pengaktifan Manual</div>
+      <h2>Tambah / Aktifkan Ahli</h2>
+      <div style="margin-top:14px; display:grid; gap:12px;">
+        <div>
+          <label class="field-label" for="add-phone-input">Nombor WhatsApp</label>
+          <input id="add-phone-input" class="input" type="tel" placeholder="Contoh: 0123456789">
+        </div>
+        <div>
+          <label class="field-label" for="add-name-input">Nama (Pilihan)</label>
+          <input id="add-name-input" class="input" type="text" placeholder="Contoh: Ali">
+        </div>
+        <div>
+          <label class="field-label" for="add-days-input">Tempoh (Hari)</label>
+          <input id="add-days-input" class="input" type="number" min="1" max="3650" value="30">
+        </div>
+      </div>
+      <div id="add-member-alert" class="alert"></div>
+      <div style="display:flex; gap:10px; margin-top:16px;">
+        <button id="cancel-add-member-btn" class="btn btn-secondary btn-full" type="button">Batal</button>
+        <button id="confirm-add-member-btn" class="btn btn-primary btn-full" type="button">Aktifkan</button>
+      </div>
+    </section>
+  </div>
+
   <script>
     (function () {
       let cachedDashboard = null;
       let activeTab = 'overview';
+      let currentPage = 1;
+      const PAGE_SIZE = 25;
+      let sseSource = null;
 
       const $ = (id) => document.getElementById(id);
 
@@ -1093,16 +1372,94 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
         return data;
       }
 
+      function switchTab(tabName) {
+        activeTab = tabName || 'overview';
+        document.querySelectorAll('.tab-btn, .mnav-btn').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-tab') === activeTab);
+        });
+        document.querySelectorAll('.tab-pane').forEach((p) => {
+          p.classList.toggle('hidden', p.id !== 'tab-' + activeTab);
+        });
+      }
+
+      function connectAdminStream() {
+        if (sseSource) return;
+        try {
+          sseSource = new EventSource('/api/admin/stream');
+          sseSource.addEventListener('update', () => {
+            loadAdminDashboard();
+          });
+          sseSource.onerror = () => {
+            if (sseSource) {
+              sseSource.close();
+              sseSource = null;
+            }
+            setTimeout(() => {
+              if (!$('admin-panel-view').classList.contains('hidden')) connectAdminStream();
+            }, 5000);
+          };
+        } catch {}
+      }
+
       function setLoggedIn(isAuth) {
         $('admin-login-view').classList.toggle('hidden', isAuth);
         $('admin-panel-view').classList.toggle('hidden', !isAuth);
         $('admin-logout-btn').classList.toggle('hidden', !isAuth);
+        $('topbar-sync-chip-btn').classList.toggle('hidden', !isAuth);
+        $('live-indicator').classList.toggle('hidden', !isAuth);
+        $('mobile-bottom-nav').classList.toggle('hidden', !isAuth);
+        if (isAuth) {
+          connectAdminStream();
+        } else if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
       }
 
-      function renderUsersTable() {
+      function makeBadge(text, cls) {
+        const sp = document.createElement('span');
+        sp.className = 'pill-badge ' + (cls || '');
+        sp.textContent = text;
+        return sp;
+      }
+
+      function makeUserActionButtons(phone) {
+        const grp = document.createElement('div');
+        grp.className = 'action-group';
+
+        const btnAct = document.createElement('button');
+        btnAct.type = 'button';
+        btnAct.className = 'btn btn-primary btn-sm';
+        btnAct.textContent = '+30 Hari';
+        btnAct.addEventListener('click', () => runUserAction('activate30', phone));
+
+        const btnReset = document.createElement('button');
+        btnReset.type = 'button';
+        btnReset.className = 'btn btn-secondary btn-sm';
+        btnReset.textContent = 'Reset Kuota';
+        btnReset.addEventListener('click', () => runUserAction('resetQuota', phone));
+
+        const btnDel = document.createElement('button');
+        btnDel.type = 'button';
+        btnDel.className = 'btn btn-danger btn-sm';
+        btnDel.textContent = 'Padam';
+        btnDel.addEventListener('click', () => {
+          if (confirm('Padam pengguna ' + phone + '?')) runUserAction('deleteUser', phone);
+        });
+
+        grp.appendChild(btnAct);
+        grp.appendChild(btnReset);
+        grp.appendChild(btnDel);
+        return grp;
+      }
+
+      function renderUsersList() {
         if (!cachedDashboard) return;
         const tbody = $('users-table-body');
+        const mWrap = $('users-mobile-cards');
         tbody.textContent = '';
+        mWrap.textContent = '';
+
         const q = ($('user-search-input').value || '').trim().toLowerCase();
         const srcFilter = $('user-source-filter').value;
         const statusFilter = $('user-status-filter').value;
@@ -1115,7 +1472,19 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           return true;
         });
 
-        if (filtered.length === 0) {
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        if (currentPage > totalPages) currentPage = totalPages;
+        const startIdx = (currentPage - 1) * PAGE_SIZE;
+        const pageItems = filtered.slice(startIdx, startIdx + PAGE_SIZE);
+
+        $('users-pager-info').textContent = total === 0
+          ? 'Tiada ahli ditemui'
+          : 'Menunjukkan ' + (startIdx + 1) + '–' + Math.min(startIdx + PAGE_SIZE, total) + ' daripada ' + total + ' ahli (Halaman ' + currentPage + '/' + totalPages + ')';
+        $('users-prev-btn').disabled = currentPage <= 1;
+        $('users-next-btn').disabled = currentPage >= totalPages;
+
+        if (pageItems.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
           td.colSpan = 7;
@@ -1123,12 +1492,18 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           td.textContent = 'Tiada pengguna ditemui.';
           tr.appendChild(td);
           tbody.appendChild(tr);
+
+          const emptyDiv = document.createElement('div');
+          emptyDiv.className = 'm-card';
+          emptyDiv.style.color = '#8E9387';
+          emptyDiv.textContent = 'Tiada pengguna ditemui.';
+          mWrap.appendChild(emptyDiv);
           return;
         }
 
-        filtered.forEach((u) => {
+        pageItems.forEach((u) => {
+          // Desktop Row
           const tr = document.createElement('tr');
-
           const tdPhone = document.createElement('td');
           const strongPhone = document.createElement('strong');
           strongPhone.textContent = u.phone;
@@ -1140,22 +1515,16 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           tdPhone.appendChild(smallName);
 
           const tdSource = document.createElement('td');
-          const srcBadge = document.createElement('span');
-          srcBadge.className = 'pill-badge ' + (u.source === 'web' ? '' : 'muted');
-          srcBadge.textContent = u.source === 'web' ? 'Web' : 'WhatsApp';
-          tdSource.appendChild(srcBadge);
+          tdSource.appendChild(makeBadge(u.source === 'web' ? 'Web' : 'WhatsApp', u.source === 'web' ? '' : 'muted'));
 
           const tdStatus = document.createElement('td');
-          const stBadge = document.createElement('span');
-          stBadge.className = 'pill-badge ' + (u.isActive ? '' : 'muted');
-          stBadge.textContent = u.isActive ? 'Aktif' : 'Percuma';
-          tdStatus.appendChild(stBadge);
+          tdStatus.appendChild(makeBadge(u.isActive ? 'Aktif' : 'Percuma', u.isActive ? '' : 'muted'));
 
           const tdExp = document.createElement('td');
           tdExp.textContent = u.expiryDate || '-';
 
           const tdQuota = document.createElement('td');
-          tdQuota.textContent = 'V: ' + (u.dailyFreeUsage?.videos || 0) + '/1 • P: ' + (u.dailyFreeUsage?.photos || 0) + '/1';
+          tdQuota.textContent = 'V:' + (u.dailyFreeUsage?.videos || 0) + '/1 • P:' + (u.dailyFreeUsage?.photos || 0) + '/1';
 
           const tdWebLogin = document.createElement('td');
           tdWebLogin.style.fontSize = '12px';
@@ -1163,33 +1532,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           tdWebLogin.textContent = u.lastWebLoginAt ? new Date(u.lastWebLoginAt).toLocaleString('ms-MY') : '-';
 
           const tdActions = document.createElement('td');
-          const grp = document.createElement('div');
-          grp.className = 'action-group';
-
-          const btnAct = document.createElement('button');
-          btnAct.type = 'button';
-          btnAct.className = 'btn btn-primary btn-sm';
-          btnAct.textContent = '+30 Hari';
-          btnAct.addEventListener('click', () => runUserAction('activate30', u.phone));
-
-          const btnReset = document.createElement('button');
-          btnReset.type = 'button';
-          btnReset.className = 'btn btn-secondary btn-sm';
-          btnReset.textContent = 'Reset Kuota';
-          btnReset.addEventListener('click', () => runUserAction('resetQuota', u.phone));
-
-          const btnDel = document.createElement('button');
-          btnDel.type = 'button';
-          btnDel.className = 'btn btn-danger btn-sm';
-          btnDel.textContent = 'Padam';
-          btnDel.addEventListener('click', () => {
-            if (confirm('Padam pengguna ' + u.phone + '?')) runUserAction('deleteUser', u.phone);
-          });
-
-          grp.appendChild(btnAct);
-          grp.appendChild(btnReset);
-          grp.appendChild(btnDel);
-          tdActions.appendChild(grp);
+          tdActions.appendChild(makeUserActionButtons(u.phone));
 
           tr.appendChild(tdPhone);
           tr.appendChild(tdSource);
@@ -1199,26 +1542,196 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           tr.appendChild(tdWebLogin);
           tr.appendChild(tdActions);
           tbody.appendChild(tr);
+
+          // Mobile Card
+          const card = document.createElement('div');
+          card.className = 'm-card';
+          const top = document.createElement('div');
+          top.className = 'm-card-top';
+          const left = document.createElement('div');
+          const mPhone = document.createElement('div');
+          mPhone.style.fontWeight = '800';
+          mPhone.style.fontSize = '14px';
+          mPhone.textContent = u.phone;
+          const mName = document.createElement('div');
+          mName.style.fontSize = '12px';
+          mName.style.color = '#8E9387';
+          mName.textContent = u.name || '-';
+          left.appendChild(mPhone);
+          left.appendChild(mName);
+
+          const right = document.createElement('div');
+          right.style.display = 'flex';
+          right.style.gap = '6px';
+          right.appendChild(makeBadge(u.source === 'web' ? 'Web' : 'WA', u.source === 'web' ? '' : 'muted'));
+          right.appendChild(makeBadge(u.isActive ? 'Aktif' : 'Percuma', u.isActive ? '' : 'muted'));
+
+          top.appendChild(left);
+          top.appendChild(right);
+
+          const meta = document.createElement('div');
+          meta.className = 'm-card-meta';
+          meta.textContent = 'Tamat: ' + (u.expiryDate || '-') + ' • Kuota: V ' + (u.dailyFreeUsage?.videos || 0) + '/1, P ' + (u.dailyFreeUsage?.photos || 0) + '/1';
+
+          card.appendChild(top);
+          card.appendChild(meta);
+          card.appendChild(makeUserActionButtons(u.phone));
+          mWrap.appendChild(card);
         });
       }
 
       function renderDashboard(data) {
         cachedDashboard = data;
         const ov = data.overview || {};
-        $('ov-total-users').textContent = String(ov.totalUsers || 0);
-        $('ov-user-breakdown').textContent = 'WA: ' + (ov.whatsappUsers || 0) + ' • Web: ' + (ov.webUsers || 0);
+
+        $('ov-net-rev').textContent = 'RM' + (ov.netRevenue || '0.00');
+        $('ov-gross-rev').textContent = 'Kasar: RM' + (ov.grossRevenue || '0.00') + ' (' + (ov.paidOrders || 0) + ' order)';
+        $('ov-today-rev').textContent = 'RM' + (ov.todayRevenue || '0.00');
+        $('ov-chip-sync').textContent = ov.chipLastSyncedAt ? ('Sync: ' + new Date(ov.chipLastSyncedAt).toLocaleTimeString('ms-MY')) : 'CHIP Asia Live';
         $('ov-active-subs').textContent = String(ov.activeSubscribers || 0);
+        $('ov-total-users').textContent = 'Daripada ' + (ov.totalUsers || 0) + ' ahli (WA: ' + (ov.whatsappUsers || 0) + ' • Web: ' + (ov.webUsers || 0) + ')';
         $('ov-today-uploads').textContent = String(ov.todayUploads || 0);
-        $('ov-queue-info').textContent = 'Giliran aktif: ' + (ov.queuedJobs || 0);
-        $('ov-bot-status').textContent = ov.botConnected ? 'Bersambung' : (ov.botStatus || 'Terputus');
-        $('ov-bot-status').style.color = ov.botConnected ? '#C6FF00' : '#FF6B6B';
-        $('ov-bot-phone').textContent = ov.botPhone ? '+' + ov.botPhone : '-';
+        $('ov-bot-inline').textContent = (ov.botConnected ? 'Bot Aktif' : 'Bot Terputus') + ' • Giliran: ' + (ov.queuedJobs || 0);
 
-        renderUsersTable();
+        // 7-Day Revenue Chart
+        const chartEl = $('rev-chart-bars');
+        chartEl.textContent = '';
+        const days = data.last7Days || [];
+        const maxRev = Math.max(12, ...days.map((d) => Number(d.revenue || 0)));
+        days.forEach((d) => {
+          const col = document.createElement('div');
+          col.className = 'chart-col';
+          const valEl = document.createElement('div');
+          valEl.className = 'chart-val';
+          valEl.textContent = d.revenue > 0 ? ('RM' + Math.round(d.revenue)) : '-';
+          const bg = document.createElement('div');
+          bg.className = 'chart-bar-bg';
+          const fill = document.createElement('div');
+          fill.className = 'chart-bar-fill';
+          fill.style.height = Math.max(5, Math.round((Number(d.revenue || 0) / maxRev) * 100)) + '%';
+          bg.appendChild(fill);
+          const lbl = document.createElement('div');
+          lbl.className = 'chart-lbl';
+          lbl.textContent = d.label || '';
+          col.appendChild(valEl);
+          col.appendChild(bg);
+          col.appendChild(lbl);
+          chartEl.appendChild(col);
+        });
 
-        // Uploads table
+        // Live Activity Feed
+        const feedEl = $('live-activity-feed');
+        feedEl.textContent = '';
+        const feedItems = [];
+        (data.transactions || []).slice(0, 4).forEach((t) => {
+          feedItems.push({
+            title: (t.buyerName || t.buyerPhone || 'Pelanggan') + ' — RM' + Number(t.amount || 0).toFixed(2),
+            sub: (t.paymentType || 'CHIP Asia') + ' • ' + (t.timestamp ? new Date(t.timestamp).toLocaleString('ms-MY') : '-'),
+            badge: 'BAYAR',
+            cls: ''
+          });
+        });
+        (data.recentUploads || []).slice(0, 4).forEach((u) => {
+          feedItems.push({
+            title: (u.phone || '-') + ' • ' + String(u.mediaType || '').toUpperCase(),
+            sub: (u.source === 'web' ? 'Portal Web' : 'WhatsApp') + ' • ' + (u.timestamp ? new Date(u.timestamp).toLocaleString('ms-MY') : '-'),
+            badge: String(u.mode || 'WA'),
+            cls: 'muted'
+          });
+        });
+        if (feedItems.length === 0) {
+          const emptyF = document.createElement('div');
+          emptyF.style.color = '#8E9387';
+          emptyF.style.fontSize = '13px';
+          emptyF.textContent = 'Belum ada aktiviti direkodkan.';
+          feedEl.appendChild(emptyF);
+        } else {
+          feedItems.slice(0, 6).forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'feed-row';
+            const left = document.createElement('div');
+            const t = document.createElement('div');
+            t.style.fontWeight = '700';
+            t.textContent = item.title;
+            const s = document.createElement('div');
+            s.style.fontSize = '11px';
+            s.style.color = '#8E9387';
+            s.textContent = item.sub;
+            left.appendChild(t);
+            left.appendChild(s);
+            row.appendChild(left);
+            row.appendChild(makeBadge(item.badge, item.cls));
+            feedEl.appendChild(row);
+          });
+        }
+
+        renderUsersList();
+
+        // Finance KPIs
+        $('fin-gross').textContent = 'RM' + (ov.grossRevenue || '0.00');
+        $('fin-orders').textContent = (ov.paidOrders || 0) + ' transaksi berjaya';
+        $('fin-fees').textContent = 'RM' + (ov.totalFees || '0.00');
+        $('fin-net').textContent = 'RM' + (ov.netRevenue || '0.00');
+        $('fin-sync-time').textContent = ov.chipLastSyncedAt ? ('Sync: ' + new Date(ov.chipLastSyncedAt).toLocaleString('ms-MY')) : 'Rekod tempatan';
+
+        // Transactions Table & Mobile Cards
+        const txBody = $('tx-table-body');
+        const txCards = $('tx-mobile-cards');
+        txBody.textContent = '';
+        txCards.textContent = '';
+        const txs = data.transactions || [];
+        if (txs.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 6;
+          td.style.color = '#8E9387';
+          td.textContent = 'Tiada rekod transaksi CHIP.';
+          tr.appendChild(td);
+          txBody.appendChild(tr);
+        } else {
+          txs.slice(0, 35).forEach((t) => {
+            const tr = document.createElement('tr');
+            [
+              t.timestamp ? new Date(t.timestamp).toLocaleString('ms-MY') : '-',
+              (t.buyerName || '-') + ' (' + (t.buyerPhone || '-') + ')',
+              'RM' + Number(t.amount || 0).toFixed(2),
+              'RM' + Number(t.feeAmount || 0).toFixed(2),
+              'RM' + Number(t.netAmount || 0).toFixed(2),
+              t.paymentType || 'CHIP Asia'
+            ].forEach((val, idx) => {
+              const td = document.createElement('td');
+              td.textContent = val;
+              if (idx === 4) { td.style.color = '#C6FF00'; td.style.fontWeight = '700'; }
+              tr.appendChild(td);
+            });
+            txBody.appendChild(tr);
+
+            const mc = document.createElement('div');
+            mc.className = 'm-card';
+            const top = document.createElement('div');
+            top.className = 'm-card-top';
+            const left = document.createElement('div');
+            left.style.fontWeight = '700';
+            left.textContent = (t.buyerName || '-') + ' (' + (t.buyerPhone || '-') + ')';
+            const amt = document.createElement('strong');
+            amt.style.color = '#C6FF00';
+            amt.textContent = 'RM' + Number(t.netAmount || 0).toFixed(2);
+            top.appendChild(left);
+            top.appendChild(amt);
+            const sub = document.createElement('div');
+            sub.className = 'm-card-meta';
+            sub.textContent = (t.paymentType || 'CHIP Asia') + ' • Kasar RM' + Number(t.amount || 0).toFixed(2) + ' • ' + (t.timestamp ? new Date(t.timestamp).toLocaleString('ms-MY') : '-');
+            mc.appendChild(top);
+            mc.appendChild(sub);
+            txCards.appendChild(mc);
+          });
+        }
+
+        // Uploads Table & Mobile Cards
         const upBody = $('uploads-table-body');
+        const upCards = $('uploads-mobile-cards');
         upBody.textContent = '';
+        upCards.textContent = '';
         const uploads = data.recentUploads || [];
         if (uploads.length === 0) {
           const tr = document.createElement('tr');
@@ -1229,7 +1742,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           tr.appendChild(td);
           upBody.appendChild(tr);
         } else {
-          uploads.slice(0, 30).forEach((u) => {
+          uploads.slice(0, 35).forEach((u) => {
             const tr = document.createElement('tr');
             [
               u.timestamp ? new Date(u.timestamp).toLocaleString('ms-MY') : '-',
@@ -1243,43 +1756,31 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
               tr.appendChild(td);
             });
             upBody.appendChild(tr);
+
+            const mc = document.createElement('div');
+            mc.className = 'm-card';
+            const top = document.createElement('div');
+            top.className = 'm-card-top';
+            const left = document.createElement('strong');
+            left.textContent = u.phone || '-';
+            top.appendChild(left);
+            top.appendChild(makeBadge((u.mediaType || '').toUpperCase() + ' • ' + (u.mode || 'WA'), u.source === 'web' ? '' : 'muted'));
+            const sub = document.createElement('div');
+            sub.className = 'm-card-meta';
+            sub.textContent = (u.source === 'web' ? 'Web' : 'WhatsApp') + ' • ' + (u.status || '-') + ' • ' + (u.timestamp ? new Date(u.timestamp).toLocaleString('ms-MY') : '-');
+            mc.appendChild(top);
+            mc.appendChild(sub);
+            upCards.appendChild(mc);
           });
         }
 
-        // Transactions table
-        const txBody = $('tx-table-body');
-        txBody.textContent = '';
-        const txs = data.transactions || [];
-        if (txs.length === 0) {
-          const tr = document.createElement('tr');
-          const td = document.createElement('td');
-          td.colSpan = 4;
-          td.style.color = '#8E9387';
-          td.textContent = 'Tiada rekod transaksi.';
-          tr.appendChild(td);
-          txBody.appendChild(tr);
-        } else {
-          txs.slice(0, 30).forEach((t) => {
-            const tr = document.createElement('tr');
-            [
-              t.timestamp ? new Date(t.timestamp).toLocaleString('ms-MY') : '-',
-              (t.buyerName || '-') + ' (' + (t.buyerPhone || '-') + ')',
-              'RM' + Number(t.amount || 0).toFixed(2),
-              t.paymentType || 'CHIP Asia'
-            ].forEach((val) => {
-              const td = document.createElement('td');
-              td.textContent = val;
-              tr.appendChild(td);
-            });
-            txBody.appendChild(tr);
-          });
-        }
-
-        // System tab
+        // System Tab
         const sys = data.system || {};
         $('sys-wa-status').textContent = sys.botConnected ? 'Bersambung (Aktif)' : (sys.botStatus || 'Menyambung...');
+        $('sys-wa-status').style.color = sys.botConnected ? '#C6FF00' : '#FF6B6B';
         $('sys-wa-phone').textContent = sys.botPhone ? '+' + sys.botPhone : '-';
-        $('sys-ram').textContent = (sys.rssMB || '0') + ' MB (Heap ' + (sys.heapMB || '0') + ' MB)';
+        $('sys-ram').textContent = (sys.rssMB || '0') + ' MB / 384 MB (Heap ' + (sys.heapMB || '0') + ' MB)';
+        $('sys-ram-fill').style.width = Math.min(100, Math.round(((parseFloat(sys.rssMB) || 0) / 384) * 100)) + '%';
         $('sys-uptime').textContent = sys.uptimeText || '-';
         $('sys-chip').textContent = sys.chipConfigured ? 'Dikonfigurasi (Aktif)' : 'Belum Dikonfigurasi';
         $('sys-queue').textContent = (sys.ffmpegBusy ? 'Sedang Memproses' : 'Sedia') + ' (' + (sys.queuedJobs || 0) + ' dalam giliran)';
@@ -1289,7 +1790,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           pairBox.classList.remove('hidden');
           pairBox.textContent = sys.pairingCode
             ? 'Kod Pautan WhatsApp (8-Digit): ' + sys.pairingCode
-            : 'QR String Aktif (Lihat log pelayan Railway untuk imbas): ' + sys.qr;
+            : 'QR String Aktif: ' + sys.qr;
         } else {
           pairBox.classList.add('hidden');
         }
@@ -1302,6 +1803,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
             setLoggedIn(false);
             return;
           }
+          if (!res.ok) return;
           const data = await res.json();
           setLoggedIn(true);
           renderDashboard(data);
@@ -1318,6 +1820,22 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           await loadAdminDashboard();
         } catch (err) {
           showAlert($('users-alert'), err.message, 'error');
+        }
+      }
+
+      async function syncChipNow() {
+        hideAlert($('finance-alert'));
+        $('btn-sync-chip').disabled = true;
+        $('topbar-sync-chip-btn').disabled = true;
+        try {
+          const res = await apiPost('/api/admin/sync-chip', {});
+          showAlert($('finance-alert'), res.message || 'Sync CHIP selesai.', 'success');
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('finance-alert'), err.message, 'error');
+        } finally {
+          $('btn-sync-chip').disabled = false;
+          $('topbar-sync-chip-btn').disabled = false;
         }
       }
 
@@ -1342,19 +1860,50 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
         setLoggedIn(false);
       });
 
-      document.querySelectorAll('.tab-btn').forEach((btn) => {
+      document.querySelectorAll('.tab-btn, .mnav-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+      });
+
+      document.querySelectorAll('.subtab-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          activeTab = btn.getAttribute('data-tab') || 'overview';
-          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-          document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'tab-' + activeTab));
+          const sub = btn.getAttribute('data-subtab');
+          document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          $('subtab-tx').classList.toggle('hidden', sub !== 'tx');
+          $('subtab-uploads').classList.toggle('hidden', sub !== 'uploads');
         });
       });
 
-      $('user-search-input').addEventListener('input', renderUsersTable);
-      $('user-source-filter').addEventListener('change', renderUsersTable);
-      $('user-status-filter').addEventListener('change', renderUsersTable);
+      $('user-search-input').addEventListener('input', () => { currentPage = 1; renderUsersList(); });
+      $('user-source-filter').addEventListener('change', () => { currentPage = 1; renderUsersList(); });
+      $('user-status-filter').addEventListener('change', () => { currentPage = 1; renderUsersList(); });
+      $('users-prev-btn').addEventListener('click', () => { if (currentPage > 1) { currentPage--; renderUsersList(); } });
+      $('users-next-btn').addEventListener('click', () => { currentPage++; renderUsersList(); });
       $('refresh-users-btn').addEventListener('click', loadAdminDashboard);
       $('btn-refresh-sys').addEventListener('click', loadAdminDashboard);
+      $('btn-sync-chip').addEventListener('click', syncChipNow);
+      $('topbar-sync-chip-btn').addEventListener('click', syncChipNow);
+
+      $('open-add-member-btn').addEventListener('click', () => {
+        hideAlert($('add-member-alert'));
+        $('add-member-modal').classList.remove('hidden');
+      });
+      $('cancel-add-member-btn').addEventListener('click', () => $('add-member-modal').classList.add('hidden'));
+      $('confirm-add-member-btn').addEventListener('click', async () => {
+        hideAlert($('add-member-alert'));
+        const phone = $('add-phone-input').value.trim();
+        const name = $('add-name-input').value.trim();
+        const days = parseInt($('add-days-input').value, 10) || 30;
+        try {
+          const res = await apiPost('/api/admin/user-action', { action: 'addMember', phone, name, days });
+          $('add-phone-input').value = '';
+          $('add-name-input').value = '';
+          $('add-member-modal').classList.add('hidden');
+          showAlert($('users-alert'), res.message || 'Ahli berjaya diaktifkan.', 'success');
+          await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('add-member-alert'), err.message, 'error');
+        }
+      });
 
       $('btn-trigger-gc').addEventListener('click', async () => {
         hideAlert($('sys-alert'));

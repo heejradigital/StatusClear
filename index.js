@@ -203,6 +203,7 @@ function loadStats() {
 function saveStats(stats) {
     try {
         fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2));
+        if (typeof notifyAdminStream === 'function') notifyAdminStream('stats');
     } catch (e) {}
 }
 
@@ -677,6 +678,7 @@ function saveUsers(data) {
         if (AUTH_DIR && fs.existsSync(AUTH_DIR)) {
             try { fs.writeFileSync(PERSISTENT_USERS_FILE, JSON.stringify(data, null, 2)); } catch {}
         }
+        if (typeof notifyAdminStream === 'function') notifyAdminStream('users');
     } catch (err) {
         console.error('Ralat simpan users.json:', err);
     }
@@ -3765,6 +3767,138 @@ async function verifyChipWebhookIntegrity(req, purchaseId) {
 }
 
 
+const adminSseClients = new Set();
+let adminSseThrottleTimer = null;
+
+function notifyAdminStream(reason = 'update') {
+    if (adminSseClients.size === 0) return;
+    if (adminSseThrottleTimer) return;
+    adminSseThrottleTimer = setTimeout(() => {
+        adminSseThrottleTimer = null;
+        const payload = `event: update\ndata: ${JSON.stringify({ reason, ts: Date.now() })}\n\n`;
+        for (const clientRes of adminSseClients) {
+            try {
+                clientRes.write(payload);
+            } catch {
+                adminSseClients.delete(clientRes);
+            }
+        }
+    }, 350);
+    if (adminSseThrottleTimer.unref) adminSseThrottleTimer.unref();
+}
+
+const chipDashboardCache = { data: null, fetchedAt: 0, inFlight: null };
+
+async function fetchChipDashboardData(force = false) {
+    if (!CHIP_API_KEY || !CHIP_BRAND_ID) {
+        return { configured: false, transactions: [], newlyActivated: 0, lastSyncedAt: null };
+    }
+    const now = Date.now();
+    if (!force && chipDashboardCache.data && (now - chipDashboardCache.fetchedAt) < 30000) {
+        return chipDashboardCache.data;
+    }
+    if (chipDashboardCache.inFlight && !force) {
+        return chipDashboardCache.inFlight;
+    }
+
+    const runner = (async () => {
+        const transactions = [];
+        let newlyActivated = 0;
+        try {
+            let nextUrl = `${CHIP_API_URL}?brand_id=${encodeURIComponent(CHIP_BRAND_ID)}`;
+            let pageCount = 0;
+            const processed = loadProcessedPayments();
+
+            while (nextUrl && pageCount < 4) {
+                pageCount += 1;
+                const resp = await fetch(nextUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${CHIP_API_KEY}`,
+                        'Accept': 'application/json'
+                    }
+                });
+                if (!resp.ok) break;
+                const json = await resp.json();
+                const results = Array.isArray(json.results) ? json.results : (Array.isArray(json) ? json : []);
+
+                for (const p of results) {
+                    const status = String(p.status || '').toLowerCase();
+                    if (status !== 'paid') continue;
+
+                    const purchaseId = p.id;
+                    const reference = String(p.reference || p.purchase?.metadata?.invoiceRef || '').trim();
+                    const meta = p.purchase?.metadata || p.metadata || {};
+                    const phone = String(meta.phone || p.client?.phone || '').replace(/[^0-9tg_]/g, '');
+                    const totalCents = p.purchase?.total ?? p.payment?.amount ?? p.amount ?? 0;
+                    const grossAmount = Number(((Number(totalCents) || 0) / 100).toFixed(2));
+                    const paymentMethod = String(p.transaction_data?.payment_method || p.payment?.payment_method || 'CHIP Asia');
+                    const rawFee = p.payment?.fee_amount ?? p.transaction_data?.fee_amount ?? p.fee_amount ?? null;
+                    const chipFee = (rawFee != null && !isNaN(Number(rawFee)))
+                        ? Number((Number(rawFee) / 100).toFixed(2))
+                        : (/fpx/i.test(paymentMethod) ? 1.00 : Number((grossAmount * 0.01).toFixed(2)));
+                    const netAmount = Number(Math.max(0, grossAmount - chipFee).toFixed(2));
+
+                    const paidAtSec = p.payment?.paid_on || p.updated_on || p.created_on;
+                    const tsIso = paidAtSec ? new Date(Number(paidAtSec) * 1000).toISOString() : new Date().toISOString();
+
+                    transactions.push({
+                        paymentId: purchaseId,
+                        invoiceRef: reference,
+                        buyerName: formatTitleCaseName(p.client?.full_name || 'Pelanggan', phone),
+                        buyerPhone: phone || '-',
+                        amount: grossAmount.toFixed(2),
+                        feeAmount: chipFee.toFixed(2),
+                        netAmount: netAmount.toFixed(2),
+                        paymentType: `CHIP Asia (${paymentMethod})`,
+                        timestamp: tsIso
+                    });
+
+                    // Auto-activate any missed Clear Status paid purchases
+                    if ((reference.startsWith('CS-') || meta.app === 'clear_status') && purchaseId && !processed.has(purchaseId) && phone) {
+                        try {
+                            const planType = String(meta.planType || 'WA').toUpperCase();
+                            const days = parseInt(meta.days, 10) || 30;
+                            await processCompletedPayment({
+                                paymentId: purchaseId,
+                                referenceNumber: `${phone}|${planType}|${days}`,
+                                customerName: p.client?.full_name || '',
+                                realName: p.client?.full_name || '',
+                                paymentType: `CHIP Asia (${paymentMethod})`,
+                                amountPaid: grossAmount,
+                                feeAmount: chipFee,
+                                invoiceRef: reference
+                            });
+                            processed.add(purchaseId);
+                            newlyActivated += 1;
+                        } catch {}
+                    }
+                }
+
+                nextUrl = json.next || null;
+            }
+
+            const result = {
+                configured: true,
+                transactions,
+                newlyActivated,
+                lastSyncedAt: new Date().toISOString()
+            };
+            chipDashboardCache.data = result;
+            chipDashboardCache.fetchedAt = Date.now();
+            return result;
+        } catch (err) {
+            console.error('[CHIP Dashboard Sync Error]:', err.message);
+            return chipDashboardCache.data || { configured: true, transactions: [], newlyActivated: 0, lastSyncedAt: null, error: err.message };
+        } finally {
+            chipDashboardCache.inFlight = null;
+        }
+    })();
+
+    if (!force) chipDashboardCache.inFlight = runner;
+    return runner;
+}
+
 // -------------------------------------------------------------
 // PELAYAN WEB RAILWAY & PENGENDALI WEBHOOK HITPAY
 // -------------------------------------------------------------
@@ -4226,13 +4360,53 @@ function ensureHttpServer() {
         return res.json({ success: true });
     });
 
-    app.get('/api/admin/dashboard', requireAdminAuth, (req, res) => {
+    app.get('/api/admin/stream', requireAdminAuth, (req, res) => {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+        res.write(`event: update\ndata: ${JSON.stringify({ reason: 'connected', ts: Date.now() })}\n\n`);
+        adminSseClients.add(res);
+
+        const pingTimer = setInterval(() => {
+            try { res.write(': ping\n\n'); } catch {}
+        }, 25000);
+        if (pingTimer.unref) pingTimer.unref();
+
+        req.on('close', () => {
+            clearInterval(pingTimer);
+            adminSseClients.delete(res);
+        });
+    });
+
+    app.post('/api/admin/sync-chip', verifyCsrf, requireAdminAuth, async (req, res) => {
+        try {
+            const chipRes = await fetchChipDashboardData(true);
+            notifyAdminStream('chip_sync');
+            return res.json({
+                success: true,
+                transactionsCount: chipRes.transactions?.length || 0,
+                newlyActivated: chipRes.newlyActivated || 0,
+                lastSyncedAt: chipRes.lastSyncedAt,
+                message: chipRes.newlyActivated > 0
+                    ? `Sync CHIP selesai: ${chipRes.transactions.length} transaksi, ${chipRes.newlyActivated} ahli baru diaktifkan.`
+                    : `Sync CHIP selesai: ${chipRes.transactions?.length || 0} transaksi diselaraskan.`
+            });
+        } catch (err) {
+            return res.status(500).json({ error: err.message || 'Gagal sync CHIP In Asia.' });
+        }
+    });
+
+    app.get('/api/admin/dashboard', requireAdminAuth, async (req, res) => {
         applyPendingUserMigrations();
         const usersMap = loadUsers();
-        const uniqueUsers = Object.values(usersMap).filter((u, i, arr) => u && arr.findIndex(x => x && x.phone === u.phone) === i);
+        const uniqueUsers = Object.values(usersMap).filter((u, i, arr) => u && u.phone && arr.findIndex(x => x && x.phone === u.phone) === i);
         const now = Date.now();
         const stats = loadStats();
         const todayMYT = getTodayMalaysiaDate();
+        const chipData = await fetchChipDashboardData(false);
 
         let webUsersCount = 0;
         let waUsersCount = 0;
@@ -4245,18 +4419,79 @@ function ensureHttpServer() {
             const isAct = hasWaAccess(u, false) || hasTtAccess(u, false);
             if (isAct) activeSubscribers += 1;
             const daily = ensureDailyFreeUsage(u);
-            const expMs = u.waExpiredAt || u.expiredAt || null;
+            const expMs = Number(u.waExpiredAt || u.expiredAt || 0);
+            const expDateObj = (expMs && !isNaN(expMs) && expMs > now) ? new Date(expMs) : null;
             return {
                 phone: u.phone,
                 name: u.name || u.phone,
                 source: src,
                 isActive: isAct,
-                expiryDate: (expMs && expMs > now) ? new Date(expMs).toLocaleDateString('ms-MY') : null,
+                expiryDate: (expDateObj && !isNaN(expDateObj.getTime())) ? expDateObj.toLocaleDateString('ms-MY') : null,
                 dailyFreeUsage: { videos: daily.videos || 0, photos: daily.photos || 0 },
                 lastWebLoginAt: u.lastWebLoginAt || null,
                 webUploads: u.webUploads || 0
             };
         }).sort((a, b) => Number(b.isActive) - Number(a.isActive));
+
+        // Merge CHIP live transactions + local stats.transactions (deduplicated)
+        const txSeen = new Set();
+        const mergedTransactions = [];
+        for (const tx of [...(chipData.transactions || []), ...(Array.isArray(stats.transactions) ? stats.transactions : [])]) {
+            const key = tx.paymentId || tx.invoiceRef || `${tx.buyerPhone}_${tx.timestamp}_${tx.amount}`;
+            if (txSeen.has(key)) continue;
+            txSeen.add(key);
+            const fin = computeHitPayFeeAndNet(tx.amount, tx.feeAmount ?? tx.fees);
+            mergedTransactions.push({
+                ...tx,
+                buyerName: formatTitleCaseName(tx.buyerName, tx.buyerPhone),
+                amount: fin.gross,
+                feeAmount: fin.fee,
+                netAmount: fin.net
+            });
+        }
+        mergedTransactions.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+
+        let grossRevenue = 0;
+        let totalFees = 0;
+        let netRevenue = 0;
+        let todayRevenue = 0;
+        const revByDay = new Map();
+        const uploadsByDay = new Map();
+
+        mergedTransactions.forEach(tx => {
+            const g = parseFloat(tx.amount) || 0;
+            const f = parseFloat(tx.feeAmount) || 0;
+            const n = parseFloat(tx.netAmount) || 0;
+            grossRevenue += g;
+            totalFees += f;
+            netRevenue += n;
+            if (tx.timestamp) {
+                const txDateMyt = new Date(tx.timestamp).toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' });
+                if (txDateMyt === todayMYT) todayRevenue += g;
+                revByDay.set(txDateMyt, (revByDay.get(txDateMyt) || 0) + g);
+            }
+        });
+
+        const recentUploads = Array.isArray(stats.recentUploads) ? stats.recentUploads : [];
+        recentUploads.forEach(u => {
+            if (u.timestamp) {
+                const uDateMyt = new Date(u.timestamp).toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' });
+                uploadsByDay.set(uDateMyt, (uploadsByDay.get(uDateMyt) || 0) + 1);
+            }
+        });
+
+        const last7Days = [];
+        for (let i = 6; i >= 0; i--) {
+            const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+            const dateKey = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' });
+            const label = d.toLocaleDateString('ms-MY', { day: '2-digit', month: 'short', timeZone: 'Asia/Kuala_Lumpur' });
+            last7Days.push({
+                date: dateKey,
+                label,
+                revenue: Number((revByDay.get(dateKey) || 0).toFixed(2)),
+                uploads: uploadsByDay.get(dateKey) || 0
+            });
+        }
 
         let queuedJobs = 0;
         for (const st of userMediaQueues.values()) {
@@ -4280,11 +4515,18 @@ function ensureHttpServer() {
                 queuedJobs,
                 botConnected,
                 botStatus: waConnectionState.status,
-                botPhone: waConnectionState.phone
+                botPhone: waConnectionState.phone,
+                grossRevenue: grossRevenue.toFixed(2),
+                totalFees: totalFees.toFixed(2),
+                netRevenue: netRevenue.toFixed(2),
+                todayRevenue: todayRevenue.toFixed(2),
+                paidOrders: mergedTransactions.length,
+                chipLastSyncedAt: chipData.lastSyncedAt
             },
+            last7Days,
             users: formattedUsers,
-            recentUploads: Array.isArray(stats.recentUploads) ? stats.recentUploads.slice(0, 50) : [],
-            transactions: Array.isArray(stats.transactions) ? stats.transactions.slice(0, 50) : [],
+            recentUploads: recentUploads.slice(0, 50),
+            transactions: mergedTransactions.slice(0, 50),
             system: {
                 botConnected,
                 botStatus: waConnectionState.status,
@@ -4306,11 +4548,51 @@ function ensureHttpServer() {
         const action = String(req.body?.action || '');
         const rawPhone = String(req.body?.phone || '').trim();
         const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
-        if (!targetPhone) {
+        if (!targetPhone || targetPhone.length < 5) {
             return res.status(400).json({ error: 'Nombor telefon tidak sah.' });
         }
 
         const users = loadUsers();
+
+        if (action === 'addMember') {
+            const days = Math.max(1, Math.min(3650, parseInt(req.body?.days, 10) || 30));
+            const addMs = days * 24 * 60 * 60 * 1000;
+            const now = Date.now();
+            const customName = String(req.body?.name || '').trim();
+            let targetUser = users[targetPhone] || Object.values(users).find(u => u && (u.phone === targetPhone || u.lid === targetPhone));
+            if (!targetUser) {
+                const finalName = formatTitleCaseName(customName, targetPhone);
+                targetUser = normalizeUserTiers({
+                    phone: targetPhone,
+                    name: finalName,
+                    source: 'whatsapp',
+                    status: 'ACTIVE',
+                    createdAt: now,
+                    registeredAt: new Date().toISOString(),
+                    subscribedAt: new Date().toISOString(),
+                    waExpiredAt: now + addMs,
+                    expiredAt: now + addMs,
+                    subscriptionExpiry: now + addMs,
+                    refCode: generateReferralCode(finalName, users),
+                    paidReferrals: 0,
+                    totalPaidReferrals: 0,
+                    refSentToExisting: true
+                });
+                users[targetPhone] = targetUser;
+            } else {
+                normalizeUserTiers(targetUser);
+                if (customName) targetUser.name = formatTitleCaseName(customName, targetPhone);
+                const base = (targetUser.waExpiredAt && targetUser.waExpiredAt > now) ? targetUser.waExpiredAt : now;
+                targetUser.waExpiredAt = base + addMs;
+                targetUser.expiredAt = Math.max(targetUser.waExpiredAt, targetUser.ttExpiredAt || 0);
+                targetUser.subscriptionExpiry = targetUser.waExpiredAt;
+                targetUser.subscribedAt = targetUser.subscribedAt || new Date().toISOString();
+                targetUser.status = 'ACTIVE';
+            }
+            saveUsers(users);
+            return res.json({ success: true, message: `Ahli ${targetUser.phone} diaktifkan (+${days} hari).` });
+        }
+
         const targetUser = users[targetPhone] || Object.values(users).find(u => u && (u.phone === targetPhone || u.lid === targetPhone));
         if (!targetUser) {
             return res.status(404).json({ error: 'Pengguna tidak ditemui.' });
