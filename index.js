@@ -3618,9 +3618,29 @@ const PWA_MANIFEST = {
     ]
 };
 
+const ADMIN_PWA_MANIFEST = {
+    name: "Clear Status Admin",
+    short_name: "CS Admin",
+    description: "Real-Time SaaS Admin Console for Clear Status",
+    start_url: "/admin",
+    scope: "/",
+    display: "standalone",
+    background_color: "#0A0B08",
+    theme_color: "#0A0B08",
+    orientation: "portrait",
+    icons: [
+        {
+            src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='128' fill='%230A0B08'/%3E%3Ccircle cx='256' cy='256' r='180' fill='none' stroke='%23C6FF00' stroke-width='36' stroke-dasharray='800' stroke-dashoffset='120'/%3E%3Cpath d='M190 260 L240 310 L330 200' fill='none' stroke='%23C6FF00' stroke-width='40' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
+            sizes: "192x192 512x512",
+            type: "image/svg+xml",
+            purpose: "any maskable"
+        }
+    ]
+};
+
 const PWA_SW = `
-const CACHE_NAME = 'statusclear-telemetry-v8';
-const ASSETS = ['/', '/manifest.json'];
+const CACHE_NAME = 'statusclear-pwa-v9';
+const ASSETS = ['/', '/admin', '/manifest.json', '/admin-manifest.json'];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)));
@@ -4421,6 +4441,7 @@ function ensureHttpServer() {
 
     // PWA Manifest, Service Worker & Health Check
     app.get('/manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify(PWA_MANIFEST)));
+    app.get('/admin-manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify(ADMIN_PWA_MANIFEST)));
     app.get('/sw.js', (req, res) => res.type('application/javascript').send(PWA_SW));
     app.get('/health', (req, res) => {
         res.json({

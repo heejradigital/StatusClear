@@ -782,16 +782,28 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
 <html lang="ms">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Clear Status — SaaS Admin Console</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Clear Status Admin</title>
+  <link rel="manifest" href="/admin-manifest.json">
   <meta name="theme-color" content="#0A0B08">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CS Admin">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='128' fill='%230A0B08'/%3E%3Ccircle cx='256' cy='256' r='180' fill='none' stroke='%23C6FF00' stroke-width='36' stroke-dasharray='800' stroke-dashoffset='120'/%3E%3Cpath d='M190 260 L240 310 L330 200' fill='none' stroke='%23C6FF00' stroke-width='40' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <style>
     ${SHARED_THEME_CSS}
-    body { padding-bottom: 92px; }
+    html, body { overscroll-behavior-y: contain; }
+    body { padding-top: env(safe-area-inset-top, 0px); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); }
     @media (min-width: 768px) { body { padding-bottom: 32px; } }
+    .tab-pane { animation: fadeSlide 0.18s ease-out; }
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
     .shell { max-width: 1120px; }
     .topbar {
       position: sticky;
@@ -1059,8 +1071,9 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
         <span>Clear Status</span>
         <span id="live-indicator" class="live-pill hidden"><span class="live-dot"></span>LIVE</span>
       </div>
-      <div style="display:flex; align-items:center; gap:8px;">
-        <button id="topbar-sync-chip-btn" class="btn btn-secondary btn-sm hidden" type="button">Sync CHIP</button>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button id="install-pwa-btn" class="btn btn-primary btn-sm hidden" type="button">Install App</button>
+        <button id="topbar-sync-chip-btn" class="btn btn-secondary btn-sm hidden" type="button">Sync</button>
         <a href="/" class="btn btn-secondary btn-sm">Portal</a>
         <button id="admin-logout-btn" class="btn btn-danger btn-sm hidden" type="button">Keluar</button>
       </div>
@@ -1956,6 +1969,27 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
         } catch (err) {
           showAlert($('sys-alert'), err.message, 'error');
         }
+      });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+
+      let deferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        $('install-pwa-btn').classList.remove('hidden');
+      });
+      $('install-pwa-btn').addEventListener('click', async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice.catch(() => {});
+        deferredPrompt = null;
+        $('install-pwa-btn').classList.add('hidden');
+      });
+      window.addEventListener('appinstalled', () => {
+        $('install-pwa-btn').classList.add('hidden');
       });
 
       loadAdminDashboard();
