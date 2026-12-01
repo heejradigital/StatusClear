@@ -1370,7 +1370,7 @@ async function processUserQueue(userKey) {
                                 const hdrFileName = `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, hdrFileName);
                                 console.log(`[FFmpeg TikTok HDR10+] 1080p${targetFps} 10-bit HEVC hvc1 ${targetBitrate} VBV (+faststart, aresample) | sao=0 | Transfer: ${colorTransfer || 'sdr->smpte2084'} | PreCompressed: ${isPreCompressed} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
+                                await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex, probeInfo);
 
                                 const hdrSent = await safeSendMessage(sendSock, remoteJid, {
                                     document: { stream: fs.createReadStream(outputPath) },
@@ -1406,7 +1406,7 @@ async function processUserQueue(userKey) {
                                 const ttFileName = `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, ttFileName);
                                 console.log(`[FFmpeg TikTok Crystal] 1080p${targetFps} ${targetBitrate} VBV (+faststart, aresample) | bf=2 | CAS 0.14 | PreCompressed: ${isPreCompressed} | HDR: ${isHDR} | Durasi: ${durationSec.toFixed(1)}s`);
-                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
+                                await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex, probeInfo);
 
                                 const ttSent = await safeSendMessage(sendSock, remoteJid, {
                                     document: { stream: fs.createReadStream(outputPath) },
@@ -1584,10 +1584,13 @@ async function processUserQueue(userKey) {
                 recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType, mode: job.mode || 'WA', status: 'failed', note: jobErr.message });
                 try {
                     if (currentSock || job.sock) {
+                        const errReplyText = mediaType === 'photo'
+                            ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
+                            : (jobErr.message === USER_FRIENDLY_VIDEO_ERROR
+                                ? USER_FRIENDLY_VIDEO_ERROR
+                                : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`);
                         await sendHumanReply(currentSock || job.sock, remoteJid, {
-                            text: mediaType === 'photo'
-                                ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
-                                : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`
+                            text: errReplyText
                         }, quoteOpts);
                     }
                 } catch {}
@@ -1646,8 +1649,10 @@ async function probeVideo(filePath, binPath) {
     return new Promise((resolve) => {
         const args = [
             '-v', 'error',
-            '-show_entries', 'stream=index,codec_type,codec_name,width,height,bit_rate,duration,r_frame_rate,avg_frame_rate,color_transfer,color_primaries,color_space,channels,sample_rate',
-            '-show_entries', 'format=duration,bit_rate',
+            '-show_format',
+            '-show_streams',
+            '-show_frames',
+            '-read_intervals', '%+#1',
             '-of', 'json',
             filePath
         ];
@@ -1656,11 +1661,16 @@ async function probeVideo(filePath, binPath) {
             let duration = 30;
             let fps = 30;
             let isHDR = false;
+            let is10BitOrProRes = false;
             let width = 1080;
             let height = 1920;
             let bitRateBps = 0;
             let colorTransfer = '';
             let colorPrimaries = '';
+            let colorSpace = '';
+            let videoStreamIndex = 0;
+            let videoCodec = '';
+            let pixFmt = '';
             let hasAudio = false;
             let audioStreamIndex = null;
             let audioCodec = '';
@@ -1671,13 +1681,33 @@ async function probeVideo(filePath, binPath) {
                 try {
                     const info = JSON.parse(stdout);
                     const streams = Array.isArray(info.streams) ? info.streams : [];
-                    const vStream = streams.find(s => s.codec_type === 'video') || streams[0];
+                    const frames = Array.isArray(info.frames) ? info.frames : [];
+
+                    // Pilih stream video sebenar (abaikan thumbnail mjpeg/png)
+                    const vStream = streams.find(s => {
+                        if (s.codec_type !== 'video') return false;
+                        const cname = String(s.codec_name || '').toLowerCase();
+                        return cname !== 'mjpeg' && cname !== 'png';
+                    }) || streams.find(s => s.codec_type === 'video') || streams[0];
+
+                    if (vStream && vStream.index !== undefined && vStream.index !== null && !isNaN(Number(vStream.index))) {
+                        videoStreamIndex = Number(vStream.index);
+                    }
+                    videoCodec = String(vStream?.codec_name || '').toLowerCase();
+                    pixFmt = String(vStream?.pix_fmt || '').toLowerCase();
+
+                    // Pilih audio stream pertama yang boleh dinyahkod (elak Apple apac/none/tmcd/mebx)
                     const audioStreams = streams.filter(s => s.codec_type === 'audio');
+                    const excludedAudioCodecs = new Set(['none', 'apac', 'tmcd', 'mebx', 'unknown']);
                     const decodableAudioStreams = audioStreams.filter(s => {
                         const cname = String(s.codec_name || '').toLowerCase();
-                        return cname && cname !== 'none' && cname !== 'apac';
+                        return cname && !excludedAudioCodecs.has(cname);
                     });
-                    const aStream = decodableAudioStreams.find(s => String(s.codec_name || '').toLowerCase() === 'aac') || decodableAudioStreams[0] || null;
+                    const audioPreferredOrder = ['aac', 'pcm_s16le', 'pcm_s24le', 'mp3', 'opus'];
+                    const aStream = decodableAudioStreams.find(s => String(s.codec_name || '').toLowerCase() === 'aac')
+                        || decodableAudioStreams.find(s => audioPreferredOrder.includes(String(s.codec_name || '').toLowerCase()))
+                        || decodableAudioStreams[0]
+                        || null;
 
                     const rawDur = info.format?.duration || vStream?.duration;
                     const parsedDur = Number(rawDur);
@@ -1698,17 +1728,35 @@ async function probeVideo(filePath, binPath) {
                     const avgFps = parseProbeFrameRate(vStream?.avg_frame_rate);
                     fps = rFps || avgFps || 30;
 
-                    const transfer = (vStream?.color_transfer || '').toLowerCase();
-                    const primaries = (vStream?.color_primaries || '').toLowerCase();
+                    const transfer = String(vStream?.color_transfer || '').toLowerCase();
+                    const primaries = String(vStream?.color_primaries || '').toLowerCase();
+                    const space = String(vStream?.color_space || '').toLowerCase();
                     colorTransfer = transfer;
                     colorPrimaries = primaries;
+                    colorSpace = space;
+
+                    const firstVideoFrame = frames.find(f => f.media_type === 'video' || Number(f.stream_index) === videoStreamIndex);
+                    const sideDataStr = (
+                        JSON.stringify(vStream?.side_data_list || '') +
+                        JSON.stringify(firstVideoFrame?.side_data_list || '')
+                    ).toLowerCase();
+
                     if (
+                        transfer === 'arib-std-b67' ||
+                        transfer === 'smpte2084' ||
                         transfer.includes('smpte2084') ||
                         transfer.includes('arib-std-b67') ||
-                        transfer.includes('bt2020') ||
-                        primaries.includes('bt2020')
+                        primaries === 'bt2020' ||
+                        primaries.includes('bt2020') ||
+                        space.startsWith('bt2020') ||
+                        sideDataStr.includes('dolby') ||
+                        sideDataStr.includes('dovi')
                     ) {
                         isHDR = true;
+                    }
+
+                    if (pixFmt.includes('10') || pixFmt.includes('422') || videoCodec === 'prores') {
+                        is10BitOrProRes = true;
                     }
 
                     if (aStream && aStream.index !== undefined && aStream.index !== null && !isNaN(Number(aStream.index))) {
@@ -1735,8 +1783,13 @@ async function probeVideo(filePath, binPath) {
                 duration,
                 fps,
                 isHDR,
+                is10BitOrProRes,
                 colorTransfer,
                 colorPrimaries,
+                colorSpace,
+                videoStreamIndex,
+                videoCodec,
+                pixFmt,
                 width,
                 height,
                 shortSide,
@@ -1760,11 +1813,12 @@ function getWaBaseSpec(probeOrFps) {
     const shortSide = isObj
         ? Number(probeOrFps.shortSide || Math.min(probeOrFps.width || 1080, probeOrFps.height || 1920))
         : 1080;
+    const isProRes = isObj && (probeOrFps.videoCodec === 'prores' || probeOrFps.is10BitOrProRes);
     const is4K = shortSide >= 2000;
     const targetShortSide = is4K ? 2160 : 1080;
     const resLabel = is4K ? '4K' : '1080p';
     const is60Fps = numFps >= 45;
-    const targetFps = is60Fps ? 60 : 30;
+    const targetFps = Math.min(60, is60Fps ? 60 : 30);
 
     if (is4K && is60Fps) {
         return {
@@ -1812,14 +1866,14 @@ function getWaBaseSpec(probeOrFps) {
             is60Fps,
             targetFps,
             crfVal: '20',
-            baseMaxKbps: 4500,
+            baseMaxKbps: 5200,
             minFloorKbps: 3200,
-            maxRate: '4500k',
-            bufSize: '9000k',
+            maxRate: '5200k',
+            bufSize: '10400k',
             h264Level: '4.2',
             refs: '4',
             lookahead: '40',
-            preset: 'fast',
+            preset: isProRes ? 'faster' : 'fast',
             splitSegmentSec: 59.5
         };
     }
@@ -1837,22 +1891,26 @@ function getWaBaseSpec(probeOrFps) {
         h264Level: '4.1',
         refs: '4',
         lookahead: '40',
-        preset: 'fast',
+        preset: isProRes ? 'faster' : 'fast',
         splitSegmentSec: 59.5
     };
 }
 
-function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR) {
+const FAST_MOTION_X264_PARAMS = 'b-pyramid=normal:chroma_qp_offset=-2:deblock=-1,-1:aq-mode=3:aq-strength=1.05:qcomp=0.68:psy-rd=0.85,0.00:nr=250';
+const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
+
+function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, colorTransfer = '') {
     const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.18' : 'unsharp=5:5:0.18:5:5:0.0';
+    const sharpFilter = hasCas ? 'cas=strength=0.14' : 'unsharp=5:5:0.14:5:5:0.0';
     const filterParts = [];
 
     if (isHDR) {
         const hasZscale = checkZscaleSupport(binPath);
         if (hasZscale) {
-            filterParts.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p');
+            const inTrc = String(colorTransfer || '').toLowerCase() === 'smpte2084' ? 'smpte2084' : 'arib-std-b67';
+            filterParts.push(`zscale=tin=${inTrc}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`);
         } else {
-            filterParts.push('eq=contrast=1.08:saturation=1.18,format=yuv420p');
+            filterParts.push('colorspace=all=bt709:iall=bt2020:fast=1');
         }
     }
 
@@ -1860,68 +1918,141 @@ function buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR) {
         `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)'`,
         'setsar=1',
         `fps=${targetFps}`,
-        'hqdn3d=0.8:0.8:2.0:2.0',
-        'deband=1thr=0.012:2thr=0.012:3thr=0.012',
+        'hqdn3d=1.2:1.0:4.5:3.5',
+        'deband=1thr=0.015:2thr=0.015:3thr=0.015',
         'eq=contrast=1.02:saturation=1.03',
-        sharpFilter
+        sharpFilter,
+        'format=yuv420p'
     );
 
     return filterParts.join(',');
 }
 
+function buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR) {
+    const parts = [];
+    if (isHDR) {
+        parts.push('colorspace=all=bt709:iall=bt2020:fast=1');
+    }
+    parts.push(
+        `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)'`,
+        'setsar=1',
+        `fps=${targetFps}`,
+        'hqdn3d=1.2:1.0:4.5:3.5',
+        'format=yuv420p'
+    );
+    return parts.join(',');
+}
+
+function runFfmpegOnce(binPath, args, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        const proc = spawn(binPath, args, { timeout: timeoutMs });
+        let stderr = '';
+        proc.stderr.on('data', (d) => {
+            stderr += d.toString();
+            if (stderr.length > 24000) stderr = stderr.slice(-16000);
+        });
+        proc.on('close', (code, signal) => {
+            if (code === 0) {
+                resolve();
+            } else {
+                const matchedLines = stderr
+                    .split(/\r?\n/)
+                    .filter(line => /error|invalid|no space|failed|unable/i.test(line))
+                    .slice(-8)
+                    .join(' | ');
+                const tail = stderr.slice(-500);
+                const detail = matchedLines ? `${matchedLines} || ${tail}` : tail;
+                reject(new Error(`kod ${code ?? signal ?? 'unknown'}: ${detail}`));
+            }
+        });
+        proc.on('error', reject);
+    });
+}
+
+async function runFfmpegWithIphoneFallback(binPath, primaryArgs, fallbackArgs, outputPath, timeoutMs = 360000, label = 'FFmpeg') {
+    try {
+        await runFfmpegOnce(binPath, primaryArgs, timeoutMs);
+        if (fs.existsSync(outputPath)) return;
+        throw new Error('Fail output tidak terhasil.');
+    } catch (primaryErr) {
+        console.warn(`[${label} Primary Gagal -> Cuba Safe-Mode Fallback]: ${primaryErr.message}`);
+        if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+        if (!fallbackArgs) {
+            console.error(`[${label} Error]:`, primaryErr.message);
+            throw new Error(USER_FRIENDLY_VIDEO_ERROR);
+        }
+        try {
+            await runFfmpegOnce(binPath, fallbackArgs, timeoutMs);
+            if (fs.existsSync(outputPath)) {
+                console.log(`[${label} Safe-Mode Fallback Berjaya]`);
+                return;
+            }
+            throw new Error('Fail output fallback tidak terhasil.');
+        } catch (fallbackErr) {
+            console.error(`[${label} Fallback Gagal]:`, fallbackErr.message);
+            if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+            throw new Error(USER_FRIENDLY_VIDEO_ERROR);
+        }
+    }
+}
+
 async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo) {
     cleanupStaleTempMedia(15 * 60 * 1000);
-    return new Promise((resolve, reject) => {
-        const durationSec = Number(probeInfo?.duration || 0);
-        const isHDR = !!probeInfo?.isHDR;
-        const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
-            ? Number(probeInfo.audioStreamIndex)
-            : null;
-        const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
-        const canCopyWaAudio = !!probeInfo?.canCopyWaAudio;
+    const durationSec = Number(probeInfo?.duration || 0);
+    const isHDR = !!probeInfo?.isHDR;
+    const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
+        ? Number(probeInfo.videoStreamIndex)
+        : 0;
+    const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
+        ? Number(probeInfo.audioStreamIndex)
+        : null;
+    const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
+    const canCopyWaAudio = !!probeInfo?.canCopyWaAudio;
 
-        const {
-            is4K,
-            resLabel,
-            targetShortSide,
-            targetFps,
-            crfVal,
-            baseMaxKbps,
-            minFloorKbps,
-            h264Level,
-            refs,
-            lookahead,
-            preset
-        } = getWaBaseSpec(probeInfo);
+    const {
+        is4K,
+        resLabel,
+        targetShortSide,
+        targetFps,
+        crfVal,
+        baseMaxKbps,
+        minFloorKbps,
+        h264Level,
+        refs,
+        lookahead,
+        preset
+    } = getWaBaseSpec(probeInfo);
 
-        const finalMaxKbps = durationSec > 0
-            ? Math.max(minFloorKbps, Math.min(baseMaxKbps, Math.floor((28.5 * 8192) / durationSec) - 140))
-            : baseMaxKbps;
+    const finalMaxKbps = durationSec > 0
+        ? Math.max(minFloorKbps, Math.min(baseMaxKbps, Math.floor((28.5 * 8192) / durationSec) - 140))
+        : baseMaxKbps;
 
-        const maxRate = `${finalMaxKbps}k`;
-        const bufSize = `${finalMaxKbps * 2}k`;
-        const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR);
+    const maxRate = `${finalMaxKbps}k`;
+    const bufSize = `${finalMaxKbps * 2}k`;
+    const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR);
 
-        const args = [
+    const buildArgs = (vfStr, forceSafeAudio) => {
+        const a = [
             '-y',
             '-ignore_unknown',
             '-fflags', '+genpts',
             '-err_detect', 'ignore_err',
             '-i', inputPath,
-            '-map', '0:v:0'
+            '-map', `0:${videoStreamIndex}`
         ];
         if (hasAudio) {
-            args.push('-map', `0:${audioStreamIndex}`);
+            a.push('-map', `0:${audioStreamIndex}`);
         }
-        args.push(
+        a.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
             '-max_muxing_queue_size', '4096',
             '-avoid_negative_ts', 'make_zero',
-            '-vf', vfChain,
+            '-vf', vfStr,
             '-c:v', 'libx264',
-            '-preset', preset,
+            '-preset', forceSafeAudio ? 'faster' : preset,
             '-profile:v', 'high',
             '-level', h264Level,
             '-pix_fmt', 'yuv420p',
@@ -1935,17 +2066,17 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             '-bf', '3',
             '-g', String(targetFps * 2),
             '-keyint_min', String(targetFps),
-            '-x264-params', 'b-pyramid=normal:chroma_qp_offset=-2:deblock=-1,-1:aq-mode=3:aq-strength=0.95:psy-rd=1.00,0.08',
+            '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
             '-color_range', 'tv'
         );
 
-        if (hasAudio && canCopyWaAudio) {
-            args.push('-c:a', 'copy');
+        if (hasAudio && canCopyWaAudio && !forceSafeAudio) {
+            a.push('-c:a', 'copy');
         } else if (hasAudio) {
-            args.push(
+            a.push(
                 '-af', 'aresample=async=1:first_pts=0',
                 '-c:a', 'aac',
                 '-b:a', '128k',
@@ -1953,63 +2084,50 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
                 '-ar', '44100'
             );
         } else {
-            args.push('-an');
+            a.push('-an');
         }
 
-        args.push(
-            '-movflags', '+faststart',
-            '-threads', '2',
-            outputPath
-        );
+        a.push('-movflags', '+faststart', '-threads', '2', outputPath);
+        return a;
+    };
 
-        const proc = spawn(binPath, args, { timeout: 360000 });
-        let stderr = '';
-        proc.stderr.on('data', (d) => { stderr += d.toString(); });
-        proc.on('close', (code, signal) => {
-            if (code === 0 && fs.existsSync(outputPath)) {
-                incrementStat('videosProcessed');
-                resolve({ is4K, resLabel, targetFps, crfVal, maxRate, audioCopied: !!(hasAudio && canCopyWaAudio) });
-            } else {
-                const matchedLines = stderr
-                    .split(/\r?\n/)
-                    .filter(line => /error|invalid|no space|failed|unable/i.test(line))
-                    .slice(-8)
-                    .join(' | ');
-                const tail = stderr.slice(-500);
-                const detail = matchedLines ? `${matchedLines} || ${tail}` : tail;
-                reject(new Error(`FFmpeg WA ralat (kod ${code ?? signal ?? 'unknown'}): ${detail}`));
-            }
-        });
-        proc.on('error', reject);
-    });
+    const primaryArgs = buildArgs(vfChain, false);
+    const fallbackArgs = buildArgs(fallbackVf, true);
+    await runFfmpegWithIphoneFallback(binPath, primaryArgs, fallbackArgs, outputPath, 360000, 'FFmpeg WA');
+    incrementStat('videosProcessed');
+    return { is4K, resLabel, targetFps, crfVal, maxRate, audioCopied: !!(hasAudio && canCopyWaAudio) };
 }
 
 async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, startSec, clipDur) {
-    return new Promise((resolve, reject) => {
-        const isHDR = !!probeInfo?.isHDR;
-        const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
-            ? Number(probeInfo.audioStreamIndex)
-            : null;
-        const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
+    const isHDR = !!probeInfo?.isHDR;
+    const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
+        ? Number(probeInfo.videoStreamIndex)
+        : 0;
+    const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
+        ? Number(probeInfo.audioStreamIndex)
+        : null;
+    const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
 
-        const {
-            is4K,
-            resLabel,
-            targetShortSide,
-            targetFps,
-            crfVal,
-            baseMaxKbps,
-            h264Level,
-            refs,
-            lookahead,
-            preset
-        } = getWaBaseSpec(probeInfo);
+    const {
+        is4K,
+        resLabel,
+        targetShortSide,
+        targetFps,
+        crfVal,
+        baseMaxKbps,
+        h264Level,
+        refs,
+        lookahead,
+        preset
+    } = getWaBaseSpec(probeInfo);
 
-        const maxRate = `${baseMaxKbps}k`;
-        const bufSize = `${baseMaxKbps * 2}k`;
-        const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR);
+    const maxRate = `${baseMaxKbps}k`;
+    const bufSize = `${baseMaxKbps * 2}k`;
+    const vfChain = buildWaFilterChain(binPath, targetShortSide, targetFps, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(targetShortSide, targetFps, isHDR);
 
-        const args = [
+    const buildArgs = (vfStr, forceFaster) => {
+        const a = [
             '-y',
             '-ignore_unknown',
             '-fflags', '+genpts',
@@ -2017,20 +2135,20 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             '-ss', String(startSec),
             '-i', inputPath,
             '-t', String(clipDur),
-            '-map', '0:v:0'
+            '-map', `0:${videoStreamIndex}`
         ];
         if (hasAudio) {
-            args.push('-map', `0:${audioStreamIndex}`);
+            a.push('-map', `0:${audioStreamIndex}`);
         }
-        args.push(
+        a.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
             '-max_muxing_queue_size', '4096',
             '-avoid_negative_ts', 'make_zero',
-            '-vf', vfChain,
+            '-vf', vfStr,
             '-c:v', 'libx264',
-            '-preset', preset,
+            '-preset', forceFaster ? 'faster' : preset,
             '-profile:v', 'high',
             '-level', h264Level,
             '-pix_fmt', 'yuv420p',
@@ -2044,7 +2162,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             '-bf', '3',
             '-g', String(targetFps * 2),
             '-keyint_min', String(targetFps),
-            '-x264-params', 'b-pyramid=normal:chroma_qp_offset=-2:deblock=-1,-1:aq-mode=3:aq-strength=0.95:psy-rd=1.00,0.08',
+            '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
@@ -2052,7 +2170,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
         );
 
         if (hasAudio) {
-            args.push(
+            a.push(
                 '-af', 'aresample=async=1:first_pts=0',
                 '-c:a', 'aac',
                 '-b:a', '128k',
@@ -2060,34 +2178,15 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
                 '-ar', '44100'
             );
         } else {
-            args.push('-an');
+            a.push('-an');
         }
 
-        args.push(
-            '-movflags', '+faststart',
-            '-threads', '2',
-            partPath
-        );
+        a.push('-movflags', '+faststart', '-threads', '2', partPath);
+        return a;
+    };
 
-        const proc = spawn(binPath, args, { timeout: 300000 });
-        let stderr = '';
-        proc.stderr.on('data', (d) => { stderr += d.toString(); });
-        proc.on('close', (code, signal) => {
-            if (code === 0 && fs.existsSync(partPath)) {
-                resolve({ is4K, resLabel, targetFps, crfVal, maxRate });
-            } else {
-                const matchedLines = stderr
-                    .split(/\r?\n/)
-                    .filter(line => /error|invalid|no space|failed|unable/i.test(line))
-                    .slice(-8)
-                    .join(' | ');
-                const tail = stderr.slice(-500);
-                const detail = matchedLines ? `${matchedLines} || ${tail}` : tail;
-                reject(new Error(`FFmpeg WASPLIT ralat (kod ${code ?? signal ?? 'unknown'}): ${detail}`));
-            }
-        });
-        proc.on('error', reject);
-    });
+    await runFfmpegWithIphoneFallback(binPath, buildArgs(vfChain, false), buildArgs(fallbackVf, true), partPath, 300000, 'FFmpeg WASPLIT');
+    return { is4K, resLabel, targetFps, crfVal, maxRate };
 }
 
 function cleanupStaleTempMedia(maxAgeMs = 15 * 60 * 1000) {
@@ -2117,32 +2216,20 @@ function cleanupStaleTempMedia(maxAgeMs = 15 * 60 * 1000) {
     }
 }
 
-async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, isHDR, maxDurationSec = 90, isPreCompressed = false, audioStreamIndex = null) {
+async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, isHDR, maxDurationSec = 90, isPreCompressed = false, audioStreamIndex = null, probeInfo = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
-    return new Promise((resolve, reject) => {
-        const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
-        const hasCas = checkCasSupport(binPath);
-        const sharpFilter = hasCas ? 'cas=strength=0.14' : 'unsharp=5:5:0.14:5:5:0.0';
-        const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
+    const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
+        ? Number(probeInfo.videoStreamIndex)
+        : 0;
+    const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
+    const isHeavySource = !!(probeInfo && (probeInfo.shortSide >= 2000 || probeInfo.videoCodec === 'prores' || probeInfo.is10BitOrProRes));
 
-        const filterParts = [];
-        if (isHDR) {
-            const hasZscale = checkZscaleSupport(binPath);
-            if (hasZscale) {
-                filterParts.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p');
-            } else {
-                filterParts.push('eq=contrast=1.08:saturation=1.18,format=yuv420p');
-            }
-        }
+    const vfChain = buildWaFilterChain(binPath, 1080, targetFps, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(1080, targetFps, isHDR);
 
-        filterParts.push(
-            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
-            'setsar=1',
-            sharpFilter
-        );
-
-        const vfChain = filterParts.join(',');
-        const args = [
+    const buildArgs = (vfStr, forceFaster) => {
+        const a = [
             '-y',
             '-ignore_unknown',
             '-fflags', '+genpts',
@@ -2150,19 +2237,19 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-i', inputPath
         ];
         if (maxDurationSec > 0) {
-            args.push('-t', String(maxDurationSec));
+            a.push('-t', String(maxDurationSec));
         }
-        args.push('-map', '0:v:0');
+        a.push('-map', `0:${videoStreamIndex}`);
         if (hasValidAudio) {
-            args.push('-map', `0:${Number(audioStreamIndex)}`);
+            a.push('-map', `0:${Number(audioStreamIndex)}`);
         }
-        args.push(
+        a.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
-            '-vf', vfChain,
+            '-vf', vfStr,
             '-c:v', 'libx264',
-            '-preset', 'fast',
+            '-preset', (forceFaster || isHeavySource) ? 'faster' : 'fast',
             '-profile:v', 'high',
             '-level', '4.2',
             '-pix_fmt', 'yuv420p',
@@ -2178,80 +2265,73 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-g', String(targetFps),
             '-keyint_min', String(targetFps),
             '-sc_threshold', '0',
-            '-x264-params', 'deblock=-1,-1:aq-mode=3:aq-strength=0.95:psy-rd=1.00,0.08',
+            '-x264-params', FAST_MOTION_X264_PARAMS,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
             '-color_trc', 'bt709',
             '-color_range', 'tv'
         );
         if (hasValidAudio) {
-            args.push(
+            a.push(
                 '-af', 'aresample=async=1:first_pts=0',
                 '-c:a', 'aac',
-                '-b:a', '192k',
+                '-b:a', forceFaster ? '128k' : '192k',
                 '-ac', '2',
-                '-ar', '48000'
+                '-ar', forceFaster ? '44100' : '48000'
             );
         } else {
-            args.push('-an');
+            a.push('-an');
         }
-        args.push(
-            '-max_muxing_queue_size', '4096',
-            '-movflags', '+faststart',
-            '-threads', '2',
-            outputPath
-        );
+        a.push('-max_muxing_queue_size', '4096', '-movflags', '+faststart', '-threads', '2', outputPath);
+        return a;
+    };
 
-        const proc = spawn(binPath, args, { timeout: 240000 });
-        let stderr = '';
-        proc.stderr.on('data', (d) => { stderr += d.toString(); });
-        proc.on('close', (code, signal) => {
-            if (code === 0 && fs.existsSync(outputPath)) {
-                incrementStat('videosProcessed');
-                resolve();
-            } else {
-                const matchedLines = stderr
-                    .split(/\r?\n/)
-                    .filter(line => /error|invalid|no space|failed|unable/i.test(line))
-                    .slice(-8)
-                    .join(' | ');
-                const tail = stderr.slice(-500);
-                const detail = matchedLines ? `${matchedLines} || ${tail}` : tail;
-                reject(new Error(`FFmpeg TikTok ralat (kod ${code ?? signal ?? 'unknown'}): ${detail}`));
-            }
-        });
-        proc.on('error', reject);
-    });
+    await runFfmpegWithIphoneFallback(binPath, buildArgs(vfChain, false), buildArgs(fallbackVf, true), outputPath, 240000, 'FFmpeg TikTok');
+    incrementStat('videosProcessed');
 }
 
-async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90, audioStreamIndex = null) {
+async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90, audioStreamIndex = null, probeInfo = null) {
     cleanupStaleTempMedia(15 * 60 * 1000);
-    return new Promise((resolve, reject) => {
-        const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
-        const hasCas = checkCasSupport(binPath);
-        const sharpFilter = hasCas ? 'cas=strength=0.12' : 'unsharp=5:5:0.12:5:5:0.0';
-        const cleanTransfer = String(sourceTransfer || '').toLowerCase();
-        const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
-        const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
-        const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
+    const { targetFps, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(sourceFps);
+    const hasCas = checkCasSupport(binPath);
+    const sharpFilter = hasCas ? 'cas=strength=0.12' : 'unsharp=5:5:0.12:5:5:0.0';
+    const cleanTransfer = String(sourceTransfer || '').toLowerCase();
+    const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
+    const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
+    const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
+        ? Number(probeInfo.videoStreamIndex)
+        : 0;
+    const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
+    const isHeavySource = !!(probeInfo && (probeInfo.shortSide >= 2000 || probeInfo.videoCodec === 'prores' || probeInfo.is10BitOrProRes));
 
-        const filterParts = [
-            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
-            'setsar=1',
-            sharpFilter
-        ];
-        if (isNativeHdr) {
-            filterParts.push('format=yuv420p10le');
-        } else {
-            filterParts.push(
-                'zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=300',
-                'format=yuv420p10le'
-            );
-        }
+    const filterParts = [
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
+        'setsar=1',
+        `fps=${targetFps}`,
+        'hqdn3d=1.2:1.0:4.5:3.5',
+        sharpFilter
+    ];
+    if (isNativeHdr) {
+        filterParts.push('format=yuv420p10le');
+    } else {
+        filterParts.push(
+            'zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=300',
+            'format=yuv420p10le'
+        );
+    }
 
-        const vfChain = filterParts.join(',');
-        const x265Params = `sao=0:aq-mode=3:aq-strength=1.00:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
-        const args = [
+    const vfChain = filterParts.join(',');
+    const fallbackVf = [
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'",
+        'setsar=1',
+        `fps=${targetFps}`,
+        'hqdn3d=1.2:1.0:4.5:3.5',
+        'format=yuv420p10le'
+    ].join(',');
+    const x265Params = `sao=0:aq-mode=3:aq-strength=1.00:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
+
+    const buildArgs = (vfStr, forceFaster) => {
+        const a = [
             '-y',
             '-ignore_unknown',
             '-fflags', '+genpts',
@@ -2259,19 +2339,19 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-i', inputPath
         ];
         if (maxDurationSec > 0) {
-            args.push('-t', String(maxDurationSec));
+            a.push('-t', String(maxDurationSec));
         }
-        args.push('-map', '0:v:0');
+        a.push('-map', `0:${videoStreamIndex}`);
         if (hasValidAudio) {
-            args.push('-map', `0:${Number(audioStreamIndex)}`);
+            a.push('-map', `0:${Number(audioStreamIndex)}`);
         }
-        args.push(
+        a.push(
             '-map_metadata', '-1',
             '-sn',
             '-dn',
-            '-vf', vfChain,
+            '-vf', vfStr,
             '-c:v', 'libx265',
-            '-preset', 'fast',
+            '-preset', (forceFaster || isHeavySource) ? 'faster' : 'fast',
             '-level:v', '4.1',
             '-pix_fmt', 'yuv420p10le',
             '-tag:v', 'hvc1',
@@ -2291,43 +2371,22 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-color_range', 'tv'
         );
         if (hasValidAudio) {
-            args.push(
+            a.push(
                 '-af', 'aresample=async=1:first_pts=0',
                 '-c:a', 'aac',
-                '-b:a', '192k',
+                '-b:a', forceFaster ? '128k' : '192k',
                 '-ac', '2',
-                '-ar', '48000'
+                '-ar', forceFaster ? '44100' : '48000'
             );
         } else {
-            args.push('-an');
+            a.push('-an');
         }
-        args.push(
-            '-max_muxing_queue_size', '4096',
-            '-movflags', '+faststart',
-            '-threads', '2',
-            outputPath
-        );
+        a.push('-max_muxing_queue_size', '4096', '-movflags', '+faststart', '-threads', '2', outputPath);
+        return a;
+    };
 
-        const proc = spawn(binPath, args, { timeout: 300000 });
-        let stderr = '';
-        proc.stderr.on('data', (d) => { stderr += d.toString(); });
-        proc.on('close', (code, signal) => {
-            if (code === 0 && fs.existsSync(outputPath)) {
-                incrementStat('videosProcessed');
-                resolve();
-            } else {
-                const matchedLines = stderr
-                    .split(/\r?\n/)
-                    .filter(line => /error|invalid|no space|failed|unable/i.test(line))
-                    .slice(-8)
-                    .join(' | ');
-                const tail = stderr.slice(-500);
-                const detail = matchedLines ? `${matchedLines} || ${tail}` : tail;
-                reject(new Error(`FFmpeg TikTok HDR ralat (kod ${code ?? signal ?? 'unknown'}): ${detail}`));
-            }
-        });
-        proc.on('error', reject);
-    });
+    await runFfmpegWithIphoneFallback(binPath, buildArgs(vfChain, false), buildArgs(fallbackVf, true), outputPath, 300000, 'FFmpeg TikTok HDR10+');
+    incrementStat('videosProcessed');
 }
 
 async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
@@ -6627,7 +6686,7 @@ async function handleTelegramMessage(tgMsg) {
                     const { targetFps, targetBitrate } = getTikTokEncodeSpec(sourceFps);
                     if (targetMode === 'TTHDR') {
                         outputPath = path.join(TEMP_DIR, `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`);
-                        await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex);
+                        await transcodeTikTokHdrVideo(inputPath, outputPath, ffmpegPath, sourceFps, colorTransfer, 0, probeInfo.audioStreamIndex, probeInfo);
                         await sendTelegramMedia(chatId, 'document', outputPath, null, msgId);
                         const preCompNotice = isPreCompressed
                             ? `⚠️ Nota Penting: Video asal dikesan telah dimampatkan sebelum sampai ke bot. Hantar sebagai File tanpa compression.\n\n`
@@ -6643,7 +6702,7 @@ async function handleTelegramMessage(tgMsg) {
                         );
                     } else if (targetMode === 'TT') {
                         outputPath = path.join(TEMP_DIR, `TikTok_1080p_${targetFps}fps_${Date.now()}.mp4`);
-                        await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex);
+                        await transcodeTikTokVideo(inputPath, outputPath, ffmpegPath, sourceFps, isHDR, 0, isPreCompressed, probeInfo.audioStreamIndex, probeInfo);
                         await sendTelegramMedia(chatId, 'document', outputPath, null, msgId);
                         const preCompNotice = isPreCompressed
                             ? `⚠️ Nota Penting: Video asal dikesan telah dimampatkan sebelum sampai ke bot. Hantar sebagai File tanpa compression.\n\n`
