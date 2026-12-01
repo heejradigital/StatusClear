@@ -1357,27 +1357,42 @@ function recordUploadActivity({ phone, source = 'whatsapp', mediaType = 'video',
     }
 }
 
-async function wipeBotSideChatAfterDelivery(jid, lastSentMsg) {
+async function deleteMediaMessagesForMe(jid, messagesToDelete, delayMs = 5000) {
     try {
-        await new Promise(r => setTimeout(r, 3000));
+        const validMsgs = (Array.isArray(messagesToDelete) ? messagesToDelete : []).filter(m => m && m.key && m.key.id);
+        if (!jid || validMsgs.length === 0) return;
+
+        await new Promise(r => setTimeout(r, delayMs));
         const sockRef = currentSock;
-        if (!sockRef || !jid) return;
+        if (!sockRef) return;
 
-        await sockRef.sendMessage(jid, { disappearingMessagesInChat: 86400 }).catch(() => {});
-
-        if (lastSentMsg && lastSentMsg.key) {
-            await sockRef.chatModify(
-                {
-                    delete: true,
-                    lastMessages: [
-                        {
-                            key: lastSentMsg.key,
-                            messageTimestamp: Number(lastSentMsg.messageTimestamp) || Math.floor(Date.now() / 1000)
+        for (let i = 0; i < validMsgs.length; i++) {
+            const m = validMsgs[i];
+            try {
+                const ts = Number(m.messageTimestamp) || Math.floor(Date.now() / 1000);
+                const normalizedKey = {
+                    id: m.key.id,
+                    remoteJid: m.key.remoteJid || jid,
+                    fromMe: Boolean(m.key.fromMe),
+                    ...(m.key.participant ? { participant: m.key.participant } : {})
+                };
+                await sockRef.chatModify(
+                    {
+                        deleteForMe: {
+                            deleteMedia: true,
+                            key: normalizedKey,
+                            timestamp: ts
                         }
-                    ]
-                },
-                jid
-            );
+                    },
+                    jid
+                );
+                if (typeof sentMessageStore !== 'undefined' && sentMessageStore.has(m.key.id)) {
+                    sentMessageStore.delete(m.key.id);
+                }
+            } catch {}
+            if (i < validMsgs.length - 1) {
+                await new Promise(r => setTimeout(r, 150));
+            }
         }
     } catch {}
 }
@@ -1386,7 +1401,6 @@ async function processUserQueue(userKey) {
     const userState = getUserMediaQueue(userKey);
     if (userState.isProcessing) return;
     userState.isProcessing = true;
-    let lastBatchDelivery = null;
 
     try {
         while (userState.readyQueue.length > 0) {
@@ -1485,7 +1499,7 @@ async function processUserQueue(userKey) {
                                 storeCachedMessage(imgSent.key.id, imgSent.message);
                             }
 
-                            const imgInfoSent = await sendCachedMessage(sendSock, remoteJid, {
+                            await sendCachedMessage(sendSock, remoteJid, {
                                 text:
                                     `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
                                     `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
@@ -1493,7 +1507,7 @@ async function processUserQueue(userKey) {
                                     `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
                                     `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
                             });
-                            lastBatchDelivery = { jid: remoteJid, lastSentMsg: imgInfoSent || imgSent };
+                            void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
 
                             if (!isWebJob && msg) {
                                 try {
@@ -1594,7 +1608,7 @@ async function processUserQueue(userKey) {
                                     ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
                                     : '';
 
-                                const hdrTextSent = await sendCachedMessage(sendSock, remoteJid, {
+                                await sendCachedMessage(sendSock, remoteJid, {
                                     text:
                                         `${preCompNotice}` +
                                         `✅ *Video TikTok 1080p ${targetFps}fps 10-bit HDR10+ Glow (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
@@ -1603,7 +1617,7 @@ async function processUserQueue(userKey) {
                                         `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
                                         `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} / HDR10+ selesai disebarkan ke semua akaun penonton.`
                                 });
-                                lastBatchDelivery = { jid: remoteJid, lastSentMsg: hdrTextSent || hdrSent };
+                                void deleteMediaMessagesForMe(remoteJid, isWebJob ? [hdrSent] : [msg, hdrSent], 5000);
 
                                 if (!isWebJob && msg) {
                                     try {
@@ -1631,7 +1645,7 @@ async function processUserQueue(userKey) {
                                     ? `⚠️ *Nota Penting:* Video asal dikesan telah dimampatkan oleh WhatsApp sebelum sampai ke bot. Sentiasa tekan ikon klip (📎) > *Document* semasa menghantar video asal.\n\n`
                                     : '';
 
-                                const ttTextSent = await sendCachedMessage(sendSock, remoteJid, {
+                                await sendCachedMessage(sendSock, remoteJid, {
                                     text:
                                         `${preCompNotice}` +
                                         `✅ *Video TikTok Crystal 1080p ${targetFps}fps (${targetBitrate.replace('000k', ' Mbps')}) Siap!*\n\n` +
@@ -1640,7 +1654,7 @@ async function processUserQueue(userKey) {
                                         `2. Muat naik melalui *https://www.tiktok.com/upload* (Desktop Site) atau hidupkan *Upload HD* pada aplikasi TikTok tanpa sebarang filter/sticker dalam aplikasi.\n` +
                                         `3. Pastikan *Data Saver* OFF dan tunggu 2–3 minit selepas post supaya stream 1080p${targetFps} selesai disebarkan ke semua akaun penonton.`
                                 });
-                                lastBatchDelivery = { jid: remoteJid, lastSentMsg: ttTextSent || ttSent };
+                                void deleteMediaMessagesForMe(remoteJid, isWebJob ? [ttSent] : [msg, ttSent], 5000);
 
                                 if (!isWebJob && msg) {
                                     try {
@@ -1670,6 +1684,7 @@ async function processUserQueue(userKey) {
 
                                     console.log(`[FFmpeg WASPLIT ${resLabel}] ${resLabel} ${waFps}fps CRF=${waSpec.crfVal} maxrate=${waSpec.maxRate} | ${totalParts} bahagian x ${splitSegmentSec}s | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
 
+                                    const splitSentMsgs = [];
                                     for (let partIndex = 0; partIndex < totalParts; partIndex++) {
                                         const startSec = (partIndex * splitSegmentSec).toFixed(3);
                                         const clipDur = Math.min(splitSegmentSec, Math.max(0.5, durationSec - partIndex * splitSegmentSec)).toFixed(3);
@@ -1685,6 +1700,7 @@ async function processUserQueue(userKey) {
                                                 mimetype: 'video/mp4',
                                                 hd: true
                                             }, quoteOpts);
+                                            if (partSent) splitSentMsgs.push(partSent);
                                             if (partSent && partSent.key && partSent.key.id && partSent.message) {
                                                 storeCachedMessage(partSent.key.id, partSent.message);
                                             }
@@ -1695,12 +1711,12 @@ async function processUserQueue(userKey) {
 
                                     incrementStat('videosProcessed');
 
-                                    const splitTextSent = await sendCachedMessage(currentSock || sendSock, remoteJid, {
+                                    await sendCachedMessage(currentSock || sendSock, remoteJid, {
                                         text:
                                             `${waPreCompNotice}` +
                                             `✅ *Siap! Video dipotong kepada ${totalParts} bahagian ${resLabel} ${waFps}fps HD (${splitSegmentSec}s setiap satu).* Terus tekan *Forward* pada video di atas mengikut turutan (*Part 1 ➔ Part ${totalParts}*) ke *My Status* (atau simpan ke Galeri) tanpa menambah teks/sticker dalam editor WhatsApp.`
                                     });
-                                    if (splitTextSent) lastBatchDelivery = { jid: remoteJid, lastSentMsg: splitTextSent };
+                                    void deleteMediaMessagesForMe(remoteJid, isWebJob ? splitSentMsgs : [msg, ...splitSentMsgs], 5000);
                                 } else {
                                     const isShortSplitFallback = (targetMode === 'WASPLIT');
                                     const waFileName = `WA_Status_${resLabel}_${waFps}fps_${Date.now()}.mp4`;
@@ -1725,14 +1741,14 @@ async function processUserQueue(userKey) {
                                         ? `\n• _Tip: Untuk kualiti maksimum pada video panjang (${Math.round(durationSec)}s), taip *WASPLIT* supaya dipotong automatik (${splitSegmentSec}s setiap bahagian)._`
                                         : `\n• _Video panjang? Taip *WASPLIT* untuk potong automatik ${resLabel} HD._`;
 
-                                    const waTextSent = await sendCachedMessage(currentSock || sendSock, remoteJid, {
+                                    await sendCachedMessage(currentSock || sendSock, remoteJid, {
                                         text:
                                             `${waPreCompNotice}${shortFallbackNote}` +
                                             `✅ *Video WhatsApp Status HD (${resLabel} ${waFps}fps) Siap!*\n\n` +
                                             `1. Terus tekan *Forward* pada video di atas dan pilih *My Status* (atau simpan ke Galeri / hidupkan butang *HD* jika hantar ke chat).\n` +
                                             `2. *Jangan* tambah teks, sticker, atau lagu dalam editor WhatsApp supaya kualiti ${resLabel} kekal tajam tanpa mampatan semula.${longVideoSplitTip}`
                                     });
-                                    lastBatchDelivery = { jid: remoteJid, lastSentMsg: waTextSent || waSent };
+                                    void deleteMediaMessagesForMe(remoteJid, isWebJob ? [waSent] : [msg, waSent], 5000);
                                 }
 
                                 if (!isWebJob && msg) {
@@ -1814,21 +1830,11 @@ async function processUserQueue(userKey) {
             }
         }
     } finally {
-        const shouldWipeChat = !!(
-            lastBatchDelivery &&
-            lastBatchDelivery.jid &&
-            lastBatchDelivery.lastSentMsg &&
-            userState.readyQueue.length === 0 &&
-            userState.pendingModeItems.length === 0
-        );
         userState.isProcessing = false;
         userState.activeBatchMode = null;
         userState.queueWarned = false;
         userState.quotaWarned = false;
         userState.batchPromptSent = false;
-        if (shouldWipeChat) {
-            wipeBotSideChatAfterDelivery(lastBatchDelivery.jid, lastBatchDelivery.lastSentMsg).catch(() => {});
-        }
     }
 }
 
