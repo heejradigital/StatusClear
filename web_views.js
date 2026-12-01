@@ -356,51 +356,58 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
     /* Floating Capsule Navbar */
     .navbar {
       position: sticky;
-      top: 12px;
+      top: 10px;
       z-index: 60;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 10px 14px 10px 18px;
-      background: rgba(18, 21, 18, 0.84);
+      gap: 10px;
+      padding: 8px 10px 8px 14px;
+      background: rgba(18, 21, 18, 0.88);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--line-lime);
       border-radius: 999px;
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      margin-bottom: 28px;
+      margin-bottom: 22px;
+    }
+    @media (min-width: 640px) {
+      .navbar { top: 12px; padding: 10px 14px 10px 18px; margin-bottom: 28px; }
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       font-family: 'Plus Jakarta Sans', sans-serif;
       font-weight: 700;
       font-size: 15px;
       letter-spacing: -0.02em;
       color: var(--ink);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .brand-dot {
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       background: var(--lime);
-      box-shadow: 0 0 10px rgba(196, 248, 42, 0.7);
       flex-shrink: 0;
     }
     .nav-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 12px;
+      padding: 5px 11px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       color: var(--lime);
       background: var(--lime-soft);
       border: 1px solid var(--line-lime);
       white-space: nowrap;
+      max-width: 55vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .nav-pill.muted {
       color: var(--ink-secondary);
@@ -459,10 +466,19 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
     }
     .hero-actions {
       display: flex;
+      align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 14px;
       margin-top: 4px;
     }
+    .hero-link {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      padding: 10px 4px;
+      transition: color 0.16s var(--ease);
+    }
+    .hero-link:hover { color: var(--lime); }
 
     /* Interactive Split-Screen Quality Comparison Slider */
     .compare-frame {
@@ -528,24 +544,25 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
     }
     .compare-tag {
       position: absolute;
-      top: 12px;
-      padding: 5px 10px;
-      border-radius: 8px;
-      font-size: 11px;
+      top: 10px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 10.5px;
       font-weight: 600;
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
       pointer-events: none;
+      white-space: nowrap;
     }
     .compare-tag.left {
-      left: 12px;
-      background: rgba(12, 14, 12, 0.78);
+      left: 10px;
+      background: rgba(12, 14, 12, 0.82);
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: var(--ink-secondary);
     }
     .compare-tag.right {
-      right: 12px;
-      background: rgba(12, 14, 12, 0.84);
+      right: 10px;
+      background: rgba(12, 14, 12, 0.86);
       border: 1px solid var(--line-lime-strong);
       color: var(--lime);
     }
@@ -554,8 +571,8 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      padding: 10px 6px 2px;
-      font-size: 12px;
+      padding: 10px 4px 2px;
+      font-size: 11.5px;
       color: var(--ink-muted);
     }
 
@@ -578,8 +595,11 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
       background: var(--surface);
       border: 1px solid var(--line);
       border-radius: var(--r-xl);
-      padding: 24px;
+      padding: 20px;
       transition: border-color 0.2s var(--ease), background-color 0.2s var(--ease);
+    }
+    @media (min-width: 640px) {
+      .card { padding: 24px; }
     }
     .card:hover { border-color: rgba(255, 255, 255, 0.13); }
     .card-featured {
@@ -633,23 +653,30 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
     /* 6-Box Individual OTP Input */
     .otp-grid {
       display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      gap: 8px;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 6px;
       margin-top: 4px;
+    }
+    @media (min-width: 440px) {
+      .otp-grid { gap: 8px; }
     }
     .otp-cell {
       width: 100%;
-      height: 52px;
+      min-width: 0;
+      height: 48px;
       background: var(--surface-inset);
       border: 1px solid var(--line);
-      border-radius: var(--r-md);
+      border-radius: var(--r-sm);
       color: var(--ink);
       font-family: 'JetBrains Mono', monospace;
-      font-size: 20px;
+      font-size: 18px;
       font-weight: 700;
       text-align: center;
       outline: none;
       transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), background-color 0.16s var(--ease);
+    }
+    @media (min-width: 440px) {
+      .otp-cell { height: 52px; font-size: 20px; border-radius: var(--r-md); }
     }
     .otp-cell:focus {
       border-color: var(--lime);
@@ -737,15 +764,17 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
     /* Logged-in Status Bar & Upload Zone */
     .status-bar {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
+      align-items: stretch;
       gap: 12px;
-      padding: 16px 20px;
+      padding: 16px 18px;
       background: var(--surface);
       border: 1px solid var(--line-lime);
       border-radius: var(--r-xl);
       margin-bottom: 16px;
+    }
+    @media (min-width: 560px) {
+      .status-bar { flex-direction: row; align-items: center; justify-content: space-between; }
     }
     .dropzone {
       border: 1.5px dashed var(--line-lime-strong);
@@ -973,8 +1002,8 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <h1>Muat naik Status WhatsApp <span class="accent">kekal tajam</span> tanpa pecah</h1>
           <p class="hero-sub">Hantar fail video atau foto asal terus melalui web ini untuk memintas mampatan WhatsApp. Bot Clear Status memproses media anda kepada kualiti HD yang lancar dan menghantarnya terus ke WhatsApp anda.</p>
           <div class="hero-actions">
-            <a href="#otp-login-card" class="btn btn-primary">Mula Percuma Hari Ini</a>
-            <a href="#pricing-card" class="btn btn-secondary">Lihat Pelan RM11.99</a>
+            <a href="#otp-login-card" class="btn btn-primary">Mula Percuma</a>
+            <a href="#pricing-card" class="hero-link">Lihat pelan RM11.99 &rarr;</a>
           </div>
         </div>
 
@@ -985,8 +1014,8 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
             <div id="compare-clip" class="compare-clip">
               <canvas id="canvas-after" class="compare-canvas"></canvas>
             </div>
-            <span class="compare-tag left">WhatsApp Biasa &bull; Kabur &amp; Pecah</span>
-            <span class="compare-tag right">Clear Status HD &bull; Tajam &amp; Lancar</span>
+            <span class="compare-tag left">WhatsApp Biasa</span>
+            <span class="compare-tag right">Clear Status HD</span>
             <div id="compare-divider" class="compare-divider"></div>
             <div id="compare-handle" class="compare-handle" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/></svg>
@@ -1099,9 +1128,9 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           <div id="user-phone-display" class="mono" style="font-size:16px; font-weight:700;"></div>
           <div id="user-badge-wrap"></div>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:8px;">
-          <button id="topbar-upgrade-btn" class="btn btn-primary btn-sm hidden" type="button">Upgrade RM11.99</button>
-          <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Log Keluar</button>
+        <div style="display:flex; gap:8px;">
+          <button id="topbar-upgrade-btn" class="hidden" type="button" aria-hidden="true"></button>
+          <button id="logout-btn" class="btn btn-secondary btn-sm" style="flex:1;" type="button">Log Keluar</button>
         </div>
       </div>
 
@@ -1164,8 +1193,6 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
       <div class="footer-links">
         <button type="button" class="footer-link" id="open-privacy-modal">Dasar Privasi &amp; PDPA 2010</button>
         <button type="button" class="footer-link" id="open-terms-modal">Terma &amp; Syarat</button>
-        <a href="/privacy" class="footer-link">Halaman Privasi</a>
-        <a href="/terms" class="footer-link">Halaman Terma</a>
       </div>
     </footer>
   </div>
@@ -2018,6 +2045,8 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
     .m-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
     .m-card-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
     .action-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .m-card .action-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .m-card .action-group .btn { width: 100%; padding: 8px 6px; font-size: 11.5px; }
     .pager {
       display: flex;
       justify-content: space-between;
