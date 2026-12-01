@@ -62,10 +62,12 @@ const ADMIN_IDENTIFIERS = Array.from(new Set([
     '68225740046362'
 ]));
 
+const superAdminLids = new Set(['68225740046362']);
+
 function isSuperAdminNumber(val) {
     const clean = String(val || '').split('@')[0].split(':')[0].replace(/\D/g, '');
     if (!clean) return false;
-    return clean === '60194066718' || clean === '0194066718' || clean.endsWith('194066718');
+    return clean === '60194066718' || clean === '0194066718' || clean.endsWith('194066718') || superAdminLids.has(clean);
 }
 
 function isSuperAdminSender(msg, senderJid, userRecord = null) {
@@ -76,6 +78,8 @@ function isSuperAdminSender(msg, senderJid, userRecord = null) {
         msg?.key?.participant,
         msg?.key?.participantAlt,
         userRecord?.phone,
+        userRecord?.lid,
+        userRecord?.jid,
         userRecord?.altJid,
         userRecord?.linkedWaPhone
     ];
@@ -878,6 +882,33 @@ async function syncAllActiveLids(sock) {
         const users = loadUsers();
         let updatedCount = 0;
         const uniquePhones = new Set();
+
+        // Sentiasa selaraskan LID Super Admin (60194066718) dahulu
+        try {
+            const [saWa] = await sock.onWhatsApp(`${PRIMARY_ADMIN}@s.whatsapp.net`);
+            if (saWa && saWa.lid) {
+                const saLid = normalizeIdentifier(saWa.lid);
+                if (saLid) {
+                    superAdminLids.add(saLid);
+                    if (!users[PRIMARY_ADMIN]) {
+                        users[PRIMARY_ADMIN] = normalizeUserTiers({
+                            phone: PRIMARY_ADMIN,
+                            name: 'Super Admin',
+                            status: 'ACTIVE',
+                            waExpiredAt: Date.now() + 3650 * 24 * 60 * 60 * 1000,
+                            expiredAt: Date.now() + 3650 * 24 * 60 * 60 * 1000,
+                            lid: saLid
+                        });
+                    } else {
+                        users[PRIMARY_ADMIN].lid = saLid;
+                        users[PRIMARY_ADMIN].status = 'ACTIVE';
+                    }
+                    users[saLid] = users[PRIMARY_ADMIN];
+                    updatedCount++;
+                    console.log(`[Penyelarasan LID Super Admin] ${PRIMARY_ADMIN} -> ${saLid}`);
+                }
+            }
+        } catch {}
 
         for (const u of Object.values(users)) {
             if (hasAnyAccess(u, false) && u.phone && !String(u.phone).startsWith('tg_') && !uniquePhones.has(u.phone)) {
@@ -5566,7 +5597,40 @@ async function startBot() {
 
             // Jika mesej datang dari LID yang belum dikenali (atau baru terrekod sebagai NEW)
             if ((!user || !hasAnyAccess(user, false)) && remoteJid.endsWith('@lid')) {
+                // Semak dahulu sama ada LID ini milik Super Admin (60194066718)
+                try {
+                    const [saWa] = await sock.onWhatsApp(`${PRIMARY_ADMIN}@s.whatsapp.net`);
+                    if (saWa && saWa.lid) {
+                        const saLid = normalizeIdentifier(saWa.lid);
+                        if (saLid) {
+                            superAdminLids.add(saLid);
+                            if (saLid === phone || saLid === normalizeIdentifier(remoteJid)) {
+                                if (!users[PRIMARY_ADMIN]) {
+                                    users[PRIMARY_ADMIN] = normalizeUserTiers({
+                                        phone: PRIMARY_ADMIN,
+                                        name: 'Super Admin',
+                                        status: 'ACTIVE',
+                                        waExpiredAt: Date.now() + 3650 * 24 * 60 * 60 * 1000,
+                                        expiredAt: Date.now() + 3650 * 24 * 60 * 60 * 1000,
+                                        lid: saLid,
+                                        jid: remoteJid
+                                    });
+                                } else {
+                                    users[PRIMARY_ADMIN].lid = saLid;
+                                    users[PRIMARY_ADMIN].jid = remoteJid;
+                                    users[PRIMARY_ADMIN].status = 'ACTIVE';
+                                }
+                                users[saLid] = users[PRIMARY_ADMIN];
+                                user = users[PRIMARY_ADMIN];
+                                saveUsers(users);
+                                console.log(`[LID Super Admin Dikenalpasti On-The-Fly] ${remoteJid} -> ${PRIMARY_ADMIN}`);
+                            }
+                        }
+                    }
+                } catch {}
+
                 const seenPhones = new Set();
+                if (!user || !hasAnyAccess(user, false))
                 for (const u of Object.values(users)) {
                     if (hasAnyAccess(u, false) && u.phone && !seenPhones.has(u.phone)) {
                         seenPhones.add(u.phone);
