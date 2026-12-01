@@ -1,8 +1,9 @@
 ﻿FROM node:20-slim
 
-# Pasang ffmpeg native Linux
+# Pasang ffmpeg dan gpac (MP4Box) native Linux
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    gpac \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

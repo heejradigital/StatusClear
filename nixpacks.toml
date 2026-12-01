@@ -1,5 +1,5 @@
 [phases.setup]
-nixPkgs = ["nodejs_20", "ffmpeg"]
+nixPkgs = ["nodejs_20", "ffmpeg", "gpac"]
 
 [start]
 cmd = "node --expose-gc --max-old-space-size=384 index.js"
