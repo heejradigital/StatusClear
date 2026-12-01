@@ -460,8 +460,8 @@ Atau anda boleh tunggu esok untuk menggunakan quota percuma seterusnya (*1 video
 
 function normalizeUserTiers(u) {
     if (!u || typeof u !== 'object') return u;
-    if (u.waExpiredAt === undefined && u.expiredAt) {
-        u.waExpiredAt = u.expiredAt;
+    if (!u.waExpiredAt && (u.expiredAt || u.subscriptionExpiry)) {
+        u.waExpiredAt = u.expiredAt || u.subscriptionExpiry;
     }
     u.waExpiredAt = u.waExpiredAt || null;
     u.ttExpiredAt = u.ttExpiredAt || null;
@@ -527,7 +527,8 @@ function migrateNamesAndFinancialsOnStartup() {
 
 function hasWaAccess(user, isSuperAdmin = false) {
     if (isSuperAdmin) return true;
-    return !!(user && user.waExpiredAt && user.waExpiredAt > Date.now());
+    const exp = user ? (user.waExpiredAt || user.expiredAt || user.subscriptionExpiry || 0) : 0;
+    return !!(exp && exp > Date.now());
 }
 
 function hasTtAccess(user, isSuperAdmin = false) {
@@ -5740,9 +5741,13 @@ async function startBot() {
                     user.refSentToExisting = true;
                     saveUsers(users);
 
+                    const activeExpMs = user.waExpiredAt || user.expiredAt || user.subscriptionExpiry || 0;
                     const waStr = isSuperAdmin
                         ? 'Tanpa Had (Super Admin)'
-                        : new Date(user.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                        : new Date(activeExpMs).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                    const daysLeftText = isSuperAdmin
+                        ? 'Tanpa Had'
+                        : `${Math.max(0, Math.ceil((activeExpMs - Date.now()) / (1000 * 60 * 60 * 24)))} hari lagi`;
                     const currentMode = isSuperAdmin ? (user.preferredMode || 'WA') : (user.preferredMode === 'WASPLIT' ? 'WASPLIT' : 'WA');
                     const currentModeLabel = currentMode === 'TTHDR'
                         ? 'TikTok 10-bit HDR10+ Glow (Superadmin)'
@@ -5752,10 +5757,13 @@ async function startBot() {
 
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `Akaun *Clear Status* anda aktif sehingga *${waStr}* dengan akses *unlimited usage*.\n` +
-                            `• Mod Semasa: *${currentModeLabel}*\n\n` +
-                            `Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.\n` +
-                            `• Taip *BANTUAN* untuk semak profil akaun & senarai referral anda.`
+                            `✓ *Akaun Clear Status Anda Aktif*\n\n` +
+                            `• Status: *Unlimited Usage*\n` +
+                            `• Sah Sehingga: *${waStr}* (*${daysLeftText}*)\n` +
+                            `• Mod Semasa: *${currentModeLabel}*\n` +
+                            `• Kod Referral Anda: *${user.refCode}*\n\n` +
+                            `Sila hantar video atau gambar anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.\n` +
+                            `• Taip *BANTUAN* untuk semak profil penuh & senarai referral anda.`
                     }, { quoted: msg });
                 } else {
                     if (user) saveUsers(users);
