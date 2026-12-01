@@ -611,8 +611,36 @@ function loadUsers() {
                 for (const [k, v] of Object.entries(localUsers)) {
                     const p = normalizeIdentifier(v.phone || k);
                     if (p) {
-                        merged[p] = { ...merged[p], ...v, phone: p };
-                        if (v.lid) merged[normalizeIdentifier(v.lid)] = merged[p];
+                        const existing = merged[p];
+                        const incomingIsActive = !!(
+                            (v.waExpiredAt && v.waExpiredAt > Date.now()) ||
+                            (v.expiredAt && v.expiredAt > Date.now()) ||
+                            v.status === 'ACTIVE'
+                        );
+                        const existingIsActive = !!(
+                            existing && (
+                                (existing.waExpiredAt && existing.waExpiredAt > Date.now()) ||
+                                (existing.expiredAt && existing.expiredAt > Date.now()) ||
+                                existing.status === 'ACTIVE'
+                            )
+                        );
+                        if (existingIsActive && !incomingIsActive) {
+                            continue;
+                        }
+                        merged[p] = { ...existing, ...v, phone: p };
+                        if (v.lid) {
+                            const cleanLid = normalizeIdentifier(v.lid);
+                            const existingLid = merged[cleanLid];
+                            const existingLidActive = !!(
+                                existingLid && (
+                                    (existingLid.waExpiredAt && existingLid.waExpiredAt > Date.now()) ||
+                                    (existingLid.expiredAt && existingLid.expiredAt > Date.now())
+                                )
+                            );
+                            if (!existingLidActive || incomingIsActive) {
+                                merged[cleanLid] = merged[p];
+                            }
+                        }
                     }
                 }
             } catch {}
@@ -1192,7 +1220,8 @@ async function processUserQueue(userKey) {
             const liveSock = currentSock || job.sock;
 
             const freshUsers = loadUsers();
-            const latestUser = (job.userPhone && freshUsers[job.userPhone])
+            const latestUser = findUserRecord(freshUsers, remoteJid, job.userPhone)
+                || (job.userPhone && freshUsers[job.userPhone])
                 || freshUsers[userKey]
                 || Object.values(freshUsers).find(u => u && (u.phone === job.userPhone || u.jid === remoteJid || u.lid === userKey))
                 || null;
@@ -4724,13 +4753,13 @@ async function startBot() {
             const phone = rawJid.split('@')[0].replace(/\D/g, '');
 
             const users = loadUsers();
-            let user = users[phone] || findUserRecord(users, remoteJid, altJid);
+            let user = findUserRecord(users, remoteJid, altJid) || users[phone];
 
-            // Jika mesej datang dari LID yang belum dikenali
-            if (!user && remoteJid.endsWith('@lid')) {
+            // Jika mesej datang dari LID yang belum dikenali (atau baru terrekod sebagai NEW)
+            if ((!user || !hasAnyAccess(user, false)) && remoteJid.endsWith('@lid')) {
                 const seenPhones = new Set();
                 for (const u of Object.values(users)) {
-                    if (u.status === 'ACTIVE' && u.phone && !seenPhones.has(u.phone)) {
+                    if (hasAnyAccess(u, false) && u.phone && !seenPhones.has(u.phone)) {
                         seenPhones.add(u.phone);
                         try {
                             const checkJid = u.phone.includes('@') ? u.phone : `${u.phone}@s.whatsapp.net`;
