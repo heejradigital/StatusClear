@@ -379,6 +379,47 @@ function generateReferralCode(rawName, existingUsers = {}) {
     return code;
 }
 
+function findReferrerByMessage(users, rawText) {
+    if (!users || !rawText) return null;
+    const text = String(rawText).trim();
+    if (!text) return null;
+
+    const refMap = new Map();
+    for (const u of Object.values(users)) {
+        if (!u || !u.refCode) continue;
+        const cleanRef = String(u.refCode).toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (cleanRef.length >= 3 && !refMap.has(cleanRef)) {
+            refMap.set(cleanRef, u);
+        }
+    }
+    if (refMap.size === 0) return null;
+
+    // 1. Keseluruhan mesej dibersihkan daripada simbol/jarak (cth: "*ALIF123*", "ALIF 123", "ALIF123.")
+    const fullClean = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (fullClean && refMap.has(fullClean)) {
+        return refMap.get(fullClean);
+    }
+
+    // 2. Setiap token perkataan dibersihkan (cth: "kod referal ALIF123", "guna kod: *ALIF123*")
+    const rawTokens = text.split(/[\s,;|/\\()\[\]{}"'`]+/).filter(Boolean);
+    const cleanTokens = rawTokens.map(t => t.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean);
+    for (const tok of cleanTokens) {
+        if (tok.length >= 3 && refMap.has(tok)) {
+            return refMap.get(tok);
+        }
+    }
+
+    // 3. Gabungan 2 token bersebelahan (cth: "kod saya ALIF 123" -> "ALIF123")
+    for (let i = 0; i < cleanTokens.length - 1; i++) {
+        const pair = cleanTokens[i] + cleanTokens[i + 1];
+        if (pair.length >= 4 && refMap.has(pair)) {
+            return refMap.get(pair);
+        }
+    }
+
+    return null;
+}
+
 function normalizeIdentifier(input) {
     if (!input) return '';
     let clean = input.trim().replace(/[^0-9]/g, '');
@@ -2911,10 +2952,11 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
 
     const cleanEmail = String(userEmail || '').trim();
     const fallbackEmail = (process.env.CHIP_FALLBACK_EMAIL || '').trim() || `${safeEmailUser}@statusclear.my`;
+    const isLikelyRealPhone = /^(60\d{8,11}|[1-9]\d{8,12})$/.test(numericPhone) && !String(userKey || phone || '').startsWith('tg_');
     const clientPayload = {
         email: (cleanEmail && cleanEmail.includes('@')) ? cleanEmail : fallbackEmail,
         full_name: formattedName || 'Pelanggan Clear Status',
-        phone: `+${numericPhone}`
+        ...(isLikelyRealPhone ? { phone: `+${numericPhone}` } : {})
     };
 
     const payload = {
@@ -6713,10 +6755,22 @@ async function startBot() {
             // ---------------------------------------------------------
             // 3. PENEBUSAN KOD REFERRAL OLEH PENGGUNA
             // ---------------------------------------------------------
-            const candidateCode = (cmd === 'ref' && textParts[1]) ? textParts[1].toUpperCase() : upperText;
-            const matchedReferrer = Object.values(users).find(u => u.refCode && u.refCode.toUpperCase() === candidateCode);
+            const matchedReferrer = findReferrerByMessage(users, textContent);
+            const isExplicitRefAttempt = !matchedReferrer && (
+                ['ref', 'referral', 'referal'].includes(cmd) ||
+                /^(\/?(ref|referral|referal|kod\s*(ref|referral|referal)?|code\s*(ref|referral|referal)?))[:\s\-]+/i.test(textContent)
+            );
+            if (isExplicitRefAttempt) {
+                await sendHumanReply(sock, remoteJid, {
+                    text:
+                        `Maaf, kod referral yang anda masukkan tidak ditemui dalam sistem.\n\n` +
+                        `• Sila semak semula ejaan kod referral dengan rakan anda dan hantar kod sahaja (contoh: *ALIF123*).\n` +
+                        `• Atau balas *subs* untuk terus dapatkan pautan pembayaran *RM11.99 / 30 Hari*.`
+                }, { quoted: msg });
+                continue;
+            }
             if (matchedReferrer) {
-                if (user && (user.phone === matchedReferrer.phone || user.refCode === matchedReferrer.refCode)) {
+                if (user && (user.phone === matchedReferrer.phone || (user.refCode && user.refCode.toUpperCase() === matchedReferrer.refCode.toUpperCase()))) {
                     await sendHumanReply(sock, remoteJid, {
                         text: "Ralat: Anda tidak boleh menggunakan kod referral peribadi anda sendiri."
                     }, { quoted: msg });
@@ -7589,17 +7643,35 @@ async function handleTelegramMessage(tgMsg) {
     }
 
     if (textContent && !tgMsg.photo && !tgMsg.video && !tgMsg.document) {
-        const candidateCode = (cmd === '/ref' && textParts[1]) ? textParts[1].toUpperCase() : upperText;
-        const matchedReferrer = Object.values(users).find(u => u.refCode && u.refCode.toUpperCase() === candidateCode);
+        const matchedReferrer = findReferrerByMessage(users, textContent);
         if (matchedReferrer && matchedReferrer !== user) {
             if (isActive) {
                 await sendTelegramMessage(chatId, `Akaun anda sudah berstatus active. Kod referral hanya sah untuk pendaftaran baharu atau pembaharuan langganan yang tamat.`, msgId);
                 return;
             }
             user.referredBy = matchedReferrer.phone;
+            user.referredByCode = matchedReferrer.refCode;
             user.status = 'WAITING';
             saveUsers(users);
-            await sendTelegramMessage(chatId, `✓ KOD REFERRAL DISAHKAN\n\nAnda dijemput oleh ${matchedReferrer.name} (${matchedReferrer.refCode}).\n\n${cleanPkgTemplate}`, msgId);
+            let tgRefCheckout = cleanPkgTemplate;
+            try {
+                const chipRes = await createChipCheckout({
+                    userKey: user.phone,
+                    phone: user.phone,
+                    formattedName: formatTitleCaseName(user.name, user.phone),
+                    planType: 'WA',
+                    planTitle: 'Unlimited 30 Hari',
+                    amountRM: '11.99',
+                    days: 30,
+                    platform: 'telegram',
+                    appliedRefCode: matchedReferrer.refCode || ''
+                });
+                tgRefCheckout =
+                    `Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited selama 30 hari melalui pautan di bawah:\n\n` +
+                    `${chipRes.checkout_url}\n\n` +
+                    `Akaun anda akan diaktifkan secara automatik sejurus pembayaran selesai.`;
+            } catch {}
+            await sendTelegramMessage(chatId, `✓ KOD REFERRAL DISAHKAN\n\nAnda dijemput oleh ${matchedReferrer.name} (${matchedReferrer.refCode}).\n\n${tgRefCheckout}`, msgId);
             return;
         }
     }
