@@ -46,5 +46,46 @@
     "expiresDateStr": "23/12/2026",
     "linkedTo": "601164552773",
     "lid": "227453331103878"
+  },
+  "60194931460": {
+    "name": "Irfan Annuar",
+    "target": "60194931460",
+    "registeredAt": "2026-11-26T09:30:00.000Z",
+    "expiresTimestamp": 1803490200000,
+    "expiresDateStr": "24/2/2027",
+    "lid": "38229604593808"
+  },
+  "38229604593808": {
+    "name": "Irfan Annuar",
+    "target": "60194931460",
+    "registeredAt": "2026-11-26T09:30:00.000Z",
+    "expiresTimestamp": 1803490200000,
+    "expiresDateStr": "24/2/2027",
+    "linkedTo": "60194931460",
+    "lid": "38229604593808"
+  },
+  "60139695743": {
+    "name": "Mujahid Yusri",
+    "target": "60139695743",
+    "registeredAt": "2026-11-26T13:25:00.000Z",
+    "expiresTimestamp": 1798306200000,
+    "expiresDateStr": "26/12/2026"
+  },
+  "60142010537": {
+    "name": "Izzah Najihah",
+    "target": "60142010537",
+    "registeredAt": "2026-11-26T13:00:00.000Z",
+    "expiresTimestamp": 1798306200000,
+    "expiresDateStr": "26/12/2026",
+    "lid": "135549637644503"
+  },
+  "135549637644503": {
+    "name": "Izzah Najihah",
+    "target": "60142010537",
+    "registeredAt": "2026-11-26T13:00:00.000Z",
+    "expiresTimestamp": 1798306200000,
+    "expiresDateStr": "26/12/2026",
+    "linkedTo": "60142010537",
+    "lid": "135549637644503"
   }
 }
