@@ -224,7 +224,7 @@ const SHARED_THEME_CSS = `
 const LEGAL_PRIVACY_HTML = `
   <div class="legal-section">
     <h3>1. Jaminan Zero-Retention Media (Tiada Simpanan Gambar &amp; Video)</h3>
-    <p>Wasap Clear (dikendalikan oleh <strong>Heejra Centre</strong>) mengamalkan dasar <strong>Zero-Retention Media</strong> secara ketat. Semua fail gambar dan video asal yang dimuat naik melalui laman web atau bot WhatsApp diproses secara automatik di dalam storan sementara pelayan dan <strong>dipadam secara kekal serta-merta</strong> sebaik sahaja fail HD dihantar ke WhatsApp anda. Perbualan di pihak akaun bot juga dipadam secara automatik selepas penghantaran selesai.</p>
+    <p>Wasap Clear mengamalkan dasar <strong>Zero-Retention Media</strong> secara ketat. Semua fail gambar dan video asal yang dimuat naik melalui laman web atau bot WhatsApp diproses secara automatik di dalam storan sementara pelayan dan <strong>dipadam secara kekal serta-merta</strong> sebaik sahaja fail HD dihantar ke WhatsApp anda. Perbualan di pihak akaun bot juga dipadam secara automatik selepas penghantaran selesai.</p>
     <p>Fail media anda <strong>tidak pernah disimpan, diarkibkan, ditonton oleh manusia, digunakan untuk latihan AI, atau dikongsi</strong> kepada mana-mana pihak ketiga.</p>
   </div>
   <div class="legal-section">
@@ -243,13 +243,13 @@ const LEGAL_PRIVACY_HTML = `
   <div class="legal-section">
     <h3>4. Kawalan Keselamatan, Tempoh Simpanan &amp; Hak Pengguna</h3>
     <p>Semua sambungan dilindungi penyulitan HTTPS/TLS, sesi log masuk dikunci melalui kuki <code>HttpOnly</code> bertandatangan kriptografi, dan semakan fail dilakukan sebelum pemprosesan. Rekod nombor telefon dan status langganan hanya disimpan sepanjang tempoh penggunaan aktif perkhidmatan.</p>
-    <p>Di bawah PDPA 2010, anda berhak untuk mengakses, membetulkan, atau memohon pemadaman rekod nombor telefon anda daripada pangkalan data kami dengan menghubungi saluran sokongan rasmi <strong>Heejra Centre (Wasap Clear)</strong> melalui WhatsApp rasmi perkhidmatan.</p>
+    <p>Di bawah PDPA 2010, anda berhak untuk mengakses, membetulkan, atau memohon pemadaman rekod nombor telefon anda daripada pangkalan data kami dengan menghubungi saluran sokongan rasmi <strong>Wasap Clear</strong> melalui WhatsApp rasmi perkhidmatan.</p>
   </div>
 `;
 const LEGAL_TERMS_HTML = `
   <div class="legal-section">
     <h3>1. Skop Perkhidmatan</h3>
-    <p><strong>Wasap Clear</strong> (dikendalikan oleh <strong>Heejra Centre</strong>) menyediakan perkhidmatan automasi pengoptimuman video dan foto berdefinisi tinggi (HD) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
+    <p><strong>Wasap Clear</strong> menyediakan perkhidmatan automasi pengoptimuman video dan foto berdefinisi tinggi (HD) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
   </div>
   <div class="legal-section">
     <h3>2. Pelan Percuma Harian &amp; Langganan RM11.99 / 30 Hari</h3>
@@ -1190,7 +1190,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
 
     <!-- Luxury Legal Footer -->
     <footer class="footer">
-      <div>&copy; <span id="footer-year"></span> <strong>Heejra Centre</strong> (Wasap Clear). Hak cipta terpelihara.</div>
+      <div>&copy; <span id="footer-year"></span> <strong>Wasap Clear</strong>. Hak cipta terpelihara.</div>
       <div class="footer-links">
         <button type="button" class="footer-link" id="open-privacy-modal">Dasar Privasi &amp; PDPA 2010</button>
         <button type="button" class="footer-link" id="open-terms-modal">Terma &amp; Syarat</button>
@@ -1782,7 +1782,7 @@ function buildLegalPageHtml(title, subtitle, bodyHtml) {
       <a href="/" class="back-link">&larr; Kembali ke Portal</a>
     </header>
     <main class="card">
-      <div class="eyebrow">Heejra Centre (Wasap Clear)</div>
+      <div class="eyebrow">Wasap Clear</div>
       <h1>${title}</h1>
       <p class="sub">${subtitle}</p>
       ${bodyHtml}
