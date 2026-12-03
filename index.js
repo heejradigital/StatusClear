@@ -1430,10 +1430,77 @@ function recordUploadActivity({ phone, source = 'whatsapp', mediaType = 'video',
     }
 }
 
+const NO_AUTO_DELETE_MEDIA_PHONES = new Set(['60172070382']);
+const noAutoDeleteLids = new Set();
+
+async function isExemptFromAutoDelete(jid, messagesToDelete = []) {
+    try {
+        const candidates = [jid];
+        for (const m of (Array.isArray(messagesToDelete) ? messagesToDelete : [])) {
+            if (!m || !m.key) continue;
+            if (m.key.remoteJid) candidates.push(m.key.remoteJid);
+            if (m.key.remoteJidAlt) candidates.push(m.key.remoteJidAlt);
+            if (m.key.participant) candidates.push(m.key.participant);
+            if (m.key.participantAlt) candidates.push(m.key.participantAlt);
+        }
+
+        const cleanIds = candidates
+            .map(v => String(v || '').split('@')[0].split(':')[0].replace(/\D/g, ''))
+            .filter(Boolean);
+
+        const matchesExempt = (id) => {
+            if (!id) return false;
+            if (NO_AUTO_DELETE_MEDIA_PHONES.has(id) || noAutoDeleteLids.has(id)) return true;
+            for (const p of NO_AUTO_DELETE_MEDIA_PHONES) {
+                const suffix = p.startsWith('60') ? p.slice(2) : p;
+                if (id === `0${suffix}` || id.endsWith(suffix)) return true;
+            }
+            return false;
+        };
+
+        if (cleanIds.some(matchesExempt)) return true;
+
+        // Semak rekod users.json untuk padanan LID -> nombor telefon dikecualikan
+        const users = loadUsers();
+        for (const p of NO_AUTO_DELETE_MEDIA_PHONES) {
+            const u = users[p] || Object.values(users).find(rec => rec && rec.phone === p);
+            if (u) {
+                const linkedIds = [u.lid, u.jid, u.altJid]
+                    .map(v => String(v || '').split('@')[0].split(':')[0].replace(/\D/g, ''))
+                    .filter(Boolean);
+                for (const lidId of linkedIds) {
+                    noAutoDeleteLids.add(lidId);
+                }
+            }
+        }
+        if (cleanIds.some(matchesExempt)) return true;
+
+        // Jika masih belum jumpa dan mesej datang daripada @lid, selaraskan on-the-fly melalui onWhatsApp
+        if (String(jid || '').endsWith('@lid') && currentSock) {
+            for (const p of NO_AUTO_DELETE_MEDIA_PHONES) {
+                try {
+                    const [waRes] = await currentSock.onWhatsApp(`${p}@s.whatsapp.net`);
+                    if (waRes && waRes.lid) {
+                        const resolvedLid = String(waRes.lid).split('@')[0].split(':')[0].replace(/\D/g, '');
+                        if (resolvedLid) noAutoDeleteLids.add(resolvedLid);
+                    }
+                } catch {}
+            }
+            if (cleanIds.some(matchesExempt)) return true;
+        }
+    } catch {}
+    return false;
+}
+
 async function deleteMediaMessagesForMe(jid, messagesToDelete, delayMs = 5000) {
     try {
         const validMsgs = (Array.isArray(messagesToDelete) ? messagesToDelete : []).filter(m => m && m.key && m.key.id);
         if (!jid || validMsgs.length === 0) return;
+
+        if (await isExemptFromAutoDelete(jid, validMsgs)) {
+            console.log(`[Auto-Delete Skip] Mengekalkan media WhatsApp untuk pengguna dikecualikan (${jid}).`);
+            return;
+        }
 
         await new Promise(r => setTimeout(r, delayMs));
         const sockRef = currentSock;
