@@ -1,7 +1,7 @@
 {
   "name": "statusclear",
   "version": "1.0.0",
-  "description": "Status Clear By Danial - Sistem Pengoptimuman Video Status 60 FPS",
+  "description": "Wasap Clear - Sistem Pengoptimuman Video & Foto WhatsApp Status HD",
   "main": "index.js",
   "scripts": {
     "start": "node --expose-gc --max-old-space-size=256 index.js"

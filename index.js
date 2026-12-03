@@ -1,5 +1,5 @@
 /**
- * StatusClear - Lossless WhatsApp Status Optimization Bot & PWA Admin Monitor
+ * Wasap Clear - Lossless WhatsApp Status Optimization Bot & PWA Admin Monitor
  * Single-file, ultra-lightweight implementation (<384MB RAM)
  * 
  * Features:
@@ -39,7 +39,7 @@ const heicConvert = require('heic-convert');
 const express = require('express');
 const multer = require('multer');
 
-const BOT_NAME = "Status Clear By Danial";
+const BOT_NAME = "Wasap Clear";
 const MAX_QUEUE_SIZE = 25;
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 
@@ -317,14 +317,15 @@ function calculateProratedUpgrade(waExpiredAt) {
 }
 
 const PACKAGE_TEMPLATE =
-`*PAKEJ WHATSAPP STATUS HD — RM11.99 / 30 Hari*
-✅ Video HD 60fps lancar & gambar 2560px tajam
+`*PAKEJ WASAP CLEAR HD — RM11.99 / 30 Hari*
+✅ Video HD 60fps lancar & gambar tajam anti-pecah
 ✅ Sokong format .mov, .heic & semua jenis fail
 ✅ Auto-potong video panjang ikut had Status
 ✅ Tanpa had penggunaan selama 30 hari
 ✅ Pengaktifan automatik 24/7 selepas bayar
 
-Balas *1* atau *Start* untuk dapatkan pautan bayaran CHIP In Asia sekarang.`;
+💡 *Tip Bayaran Pantas:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR*.
+Balas *subs* atau *1* untuk dapatkan pautan bayaran sekarang.`;
 
 // -------------------------------------------------------------
 // SISTEM PENJANAAN KOD REFERRAL PINTAR (CORE NAME + 3 DIGITS)
@@ -492,7 +493,7 @@ function incrementDailyFreeUsage(userKey, mediaKind) {
 }
 
 const WELCOME_FREE_MESSAGE =
-`Selamat datang ke *Clear Status*.
+`Selamat datang ke *Wasap Clear*.
 
 Anda mendapat akses percuma harian: *1 video & 1 photo* setiap hari untuk mencuba kualiti HD sebenar di WhatsApp Status.
 
@@ -501,7 +502,7 @@ Anda mendapat akses percuma harian: *1 video & 1 photo* setiap hari untuk mencub
 2. Jika ingin edit, letak lagu, atau tambah teks, siapkan terlebih dahulu sebelum send ke bot.
 3. Tunggu bot selesai memproses fail, kemudian terus *Forward* ke *Status* anda.
 
-Ingin akses *unlimited usage* (video & photo tanpa had)? Langgan pakej penuh hanya *RM11.99 / 30 hari*.
+Ingin akses *unlimited usage* (video & photo tanpa had)? Langgan pakej penuh hanya *RM11.99 / 30 hari* (disarankan bayar pakai *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengaktifan pantas).
 
 Ada *referral code* kawan? Hantar sahaja kod tersebut di sini untuk pengesahan & terus dapatkan pautan bayaran.
 
@@ -3004,16 +3005,16 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
     const numericPhone = String(phone || '').replace(/[^0-9]/g, '') || '60000000000';
     const safeEmailUser = String(phone || numericPhone).replace(/[^a-zA-Z0-9._-]/g, '') || numericPhone;
     const priceCents = Math.round((parseFloat(amountRM) || 11.99) * 100);
-    const fullProductName = String(planTitle || 'WhatsApp Status HD (30 Hari)').startsWith('Clear Status -')
+    const fullProductName = String(planTitle || 'WhatsApp Status HD (30 Hari)').startsWith('Wasap Clear -')
         ? String(planTitle)
-        : `Clear Status - ${planTitle || 'WhatsApp Status HD (30 Hari)'}`;
+        : `Wasap Clear - ${planTitle || 'WhatsApp Status HD (30 Hari)'}`;
 
     const cleanEmail = String(userEmail || '').trim();
     const fallbackEmail = (process.env.CHIP_FALLBACK_EMAIL || '').trim() || `${safeEmailUser}@statusclear.my`;
     const isLikelyRealPhone = /^(60\d{8,11}|[1-9]\d{8,12})$/.test(numericPhone) && !String(userKey || phone || '').startsWith('tg_');
     const clientPayload = {
         email: (cleanEmail && cleanEmail.includes('@')) ? cleanEmail : fallbackEmail,
-        full_name: formattedName || 'Pelanggan Clear Status',
+        full_name: formattedName || 'Pelanggan Wasap Clear',
         ...(isLikelyRealPhone ? { phone: `+${numericPhone}` } : {})
     };
 
@@ -3112,8 +3113,8 @@ async function createHitPayPaymentRequest({ userKey, phone, pushName, planCode =
     const payload = {
         amount: cleanAmount,
         currency: 'MYR',
-        name: (pushName || refKey || 'Ahli StatusClear').slice(0, 50),
-        purpose: purpose || `StatusClear ${planCode} (${days} Hari)`,
+        name: (pushName || refKey || 'Ahli Wasap Clear').slice(0, 50),
+        purpose: purpose || `Wasap Clear ${planCode} (${days} Hari)`,
         reference_number: `${refKey}|${planCode}|${days}`,
         redirect_url: getWhatsAppReturnUrl('success'),
         send_email: false,
@@ -3447,7 +3448,7 @@ async function processCompletedPayment({ paymentId, referenceNumber, customerNam
         const planLabel = 'WhatsApp Status HD';
 
         const welcomeTutorialMessage =
-`Pembayaran disahkan. Akaun *Clear Status* anda kini aktif selama ${days} hari dengan akses *unlimited usage* untuk video dan photo.
+`Pembayaran disahkan. Akaun *Wasap Clear* anda kini aktif selama ${days} hari dengan akses *unlimited usage* untuk video dan photo.
 
 Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.`;
 
@@ -3476,7 +3477,7 @@ Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *
         if (currentSock) {
             await notifyAdmins(
                 currentSock,
-                `✓ *Notifikasi Jualan Clear Status*\n\n` +
+                `✓ *Notifikasi Jualan Wasap Clear*\n\n` +
                 `• Pelanggan: *${targetUser.name}* (${targetUser.phone})\n` +
                 `• Pelan: *${planLabel}* (+${days} Hari)\n` +
                 `• Jumlah: *RM ${txAmount}*\n` +
@@ -3919,9 +3920,9 @@ async function fetchHitPayDashboardData(force = false) {
 // PWA ASSETS & TEMPLATES (DARK OBSIDIAN + ELECTRIC LIME TELEMETRY)
 // -------------------------------------------------------------
 const PWA_MANIFEST = {
-    name: "StatusClear Monitor",
-    short_name: "StatusClear",
-    description: "Dark Obsidian & Electric Lime Telemetry Dashboard for StatusClear Bot",
+    name: "Wasap Clear Monitor",
+    short_name: "Wasap Clear",
+    description: "Dark Obsidian & Electric Lime Telemetry Dashboard for Wasap Clear Bot",
     start_url: "/",
     display: "standalone",
     background_color: "#0A0B08",
@@ -3938,9 +3939,9 @@ const PWA_MANIFEST = {
 };
 
 const ADMIN_PWA_MANIFEST = {
-    name: "Clear Status Admin",
-    short_name: "CS Admin",
-    description: "Real-Time SaaS Admin Console for Clear Status",
+    name: "Wasap Clear Admin",
+    short_name: "WC Admin",
+    description: "Real-Time SaaS Admin Console for Wasap Clear",
     start_url: "/admin",
     scope: "/",
     display: "standalone",
@@ -4839,7 +4840,7 @@ function ensureHttpServer() {
             const otp = String(crypto.randomInt(100000, 1000000));
             const targetJid = `${phone}@s.whatsapp.net`;
             const otpMsg =
-                `🔐 *Kod Pengesahan Clear Status Web:* *${otp}*\n\n` +
+                `🔐 *Kod Pengesahan Wasap Clear Web:* *${otp}*\n\n` +
                 `Masukkan kod ini di laman web untuk log masuk (sah selama 5 minit). Jangan kongsi kod ini dengan sesiapa.`;
 
             await sendCachedMessage(currentSock, targetJid, { text: otpMsg });
@@ -4956,7 +4957,7 @@ function ensureHttpServer() {
             const checkout = await createChipCheckout({
                 userKey: phone,
                 phone,
-                formattedName: u?.name || 'Pelanggan Clear Status',
+                formattedName: u?.name || 'Pelanggan Wasap Clear',
                 planType: 'WA',
                 planTitle: 'WhatsApp Status HD (30 Hari)',
                 amountRM: '11.99',
@@ -6756,7 +6757,7 @@ async function startBot() {
                         : new Date(user.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `Akaun *Clear Status* anda kini aktif sehingga *${activeExpStr}* dengan akses *unlimited usage*.\n\n` +
+                            `Akaun *Wasap Clear* anda kini aktif sehingga *${activeExpStr}* dengan akses *unlimited usage*.\n\n` +
                             `Sila hantar fail anda menggunakan *Document*, tunggu proses selesai, dan terus *Forward* ke *Status*.`
                     }, { quoted: msg });
                     continue;
@@ -6785,6 +6786,7 @@ async function startBot() {
                         text:
                             `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
                             `${chipRes.checkout_url}\n\n` +
+                            `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
                             `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
                     }, { quoted: msg });
 
@@ -6865,6 +6867,7 @@ async function startBot() {
                     refCheckoutBlock =
                         `Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
                         `${chipRes.checkout_url}\n\n` +
+                        `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
                         `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`;
                     try {
                         await sock.sendMessage(remoteJid, {
@@ -6931,6 +6934,7 @@ async function startBot() {
                         text:
                             `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
                             `${chipRes.checkout_url}\n\n` +
+                            `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
                             `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
                     }, { quoted: msg });
                 } catch (err) {
@@ -6971,7 +6975,7 @@ async function startBot() {
 
                     await sendHumanReply(sock, remoteJid, {
                         text:
-                            `✓ *Akaun Clear Status Anda Aktif*\n\n` +
+                            `✓ *Akaun Wasap Clear Anda Aktif*\n\n` +
                             `• Status: *Unlimited Usage*\n` +
                             `• Sah Sehingga: *${waStr}* (*${daysLeftText}*)\n` +
                             `• Mod Semasa: *${currentModeLabel}*\n` +
@@ -7052,7 +7056,7 @@ async function startBot() {
 
                 await sendHumanReply(sock, remoteJid, {
                     text:
-                        `📋 *MAKLUMAT AKAUN & BANTUAN CLEAR STATUS*\n\n` +
+                        `📋 *MAKLUMAT AKAUN & BANTUAN WASAP CLEAR*\n\n` +
                         `*Profil Anda:*\n` +
                         `• Nama: *${displayName}*\n` +
                         `• Status: *${statusLine}*\n` +
@@ -7573,7 +7577,7 @@ async function handleTelegramMessage(tgMsg) {
                 ? 'Tanpa Had (Super Admin)'
                 : new Date(user.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
             await sendTelegramMessage(chatId,
-                `Akaun Clear Status anda kini aktif sehingga ${activeExpStr} dengan akses unlimited usage.\n\nSila hantar fail anda sebagai File tanpa compression, tunggu proses selesai, dan terus Forward ke Status.`,
+                `Akaun Wasap Clear anda kini aktif sehingga ${activeExpStr} dengan akses unlimited usage.\n\nSila hantar fail anda sebagai File tanpa compression, tunggu proses selesai, dan terus Forward ke Status.`,
                 msgId
             );
             return;
@@ -7596,6 +7600,7 @@ async function handleTelegramMessage(tgMsg) {
             await sendTelegramMessage(chatId,
                 `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
                 `${chipRes.checkout_url}\n\n` +
+                `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
                 `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
                 msgId
             );
@@ -7623,6 +7628,7 @@ async function handleTelegramMessage(tgMsg) {
             await sendTelegramMessage(chatId,
                 `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
                 `${chipRes.checkout_url}\n\n` +
+                `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
                 `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
                 msgId
             );
@@ -7649,7 +7655,7 @@ async function handleTelegramMessage(tgMsg) {
                     : (currentMode === 'WASPLIT' ? 'WhatsApp Status Auto-Potong 60s HD (Part 1, 2, 3...)' : 'WhatsApp Status HD (Video Penuh)'));
 
             await sendTelegramMessage(chatId,
-                `Akaun Clear Status anda aktif sehingga ${waStr} dengan akses unlimited usage.\n` +
+                `Akaun Wasap Clear anda aktif sehingga ${waStr} dengan akses unlimited usage.\n` +
                 `• Mod Semasa: ${currentModeLabel}\n\n` +
                 `Sila hantar fail anda sebagai File tanpa compression, tunggu proses selesai, dan terus Forward ke Status.\n` +
                 `• Taip /mode untuk tukar antara /wa (Video Penuh) atau /wasplit (Auto-Potong 60s HD).`,
@@ -7727,6 +7733,7 @@ async function handleTelegramMessage(tgMsg) {
                 tgRefCheckout =
                     `Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited selama 30 hari melalui pautan di bawah:\n\n` +
                     `${chipRes.checkout_url}\n\n` +
+                    `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
                     `Akaun anda akan diaktifkan secara automatik sejurus pembayaran selesai.`;
             } catch {}
             await sendTelegramMessage(chatId, `✓ KOD REFERRAL DISAHKAN\n\nAnda dijemput oleh ${matchedReferrer.name} (${matchedReferrer.refCode}).\n\n${tgRefCheckout}`, msgId);

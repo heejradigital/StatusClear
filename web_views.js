@@ -224,7 +224,7 @@ const SHARED_THEME_CSS = `
 const LEGAL_PRIVACY_HTML = `
   <div class="legal-section">
     <h3>1. Jaminan Zero-Retention Media (Tiada Simpanan Gambar &amp; Video)</h3>
-    <p>Clear Status (dikendalikan oleh <strong>Heejra Centre</strong>) mengamalkan dasar <strong>Zero-Retention Media</strong> secara ketat. Semua fail gambar dan video asal yang dimuat naik melalui laman web atau bot WhatsApp diproses secara automatik di dalam storan sementara pelayan dan <strong>dipadam secara kekal serta-merta</strong> sebaik sahaja fail HD dihantar ke WhatsApp anda. Perbualan di pihak akaun bot juga dipadam secara automatik selepas penghantaran selesai.</p>
+    <p>Wasap Clear (dikendalikan oleh <strong>Heejra Centre</strong>) mengamalkan dasar <strong>Zero-Retention Media</strong> secara ketat. Semua fail gambar dan video asal yang dimuat naik melalui laman web atau bot WhatsApp diproses secara automatik di dalam storan sementara pelayan dan <strong>dipadam secara kekal serta-merta</strong> sebaik sahaja fail HD dihantar ke WhatsApp anda. Perbualan di pihak akaun bot juga dipadam secara automatik selepas penghantaran selesai.</p>
     <p>Fail media anda <strong>tidak pernah disimpan, diarkibkan, ditonton oleh manusia, digunakan untuk latihan AI, atau dikongsi</strong> kepada mana-mana pihak ketiga.</p>
   </div>
   <div class="legal-section">
@@ -238,18 +238,18 @@ const LEGAL_PRIVACY_HTML = `
   </div>
   <div class="legal-section">
     <h3>3. Keselamatan Gerbang Pembayaran (CHIP In Asia)</h3>
-    <p>Semua transaksi pembayaran langganan (<strong>RM11.99 / 30 Hari</strong>) diproses sepenuhnya melalui gerbang pembayaran berdaftar <strong>CHIP In Asia</strong> (FPX / DuitNow QR). Clear Status <strong>tidak pernah mengumpul, melihat, mengakses, atau menyimpan</strong> kata laluan perbankan internet, nombor kad kredit/debit, kod CVV, atau PIN e-dompet anda.</p>
+    <p>Semua transaksi pembayaran langganan (<strong>RM11.99 / 30 Hari</strong>) diproses sepenuhnya melalui gerbang pembayaran berdaftar <strong>CHIP In Asia</strong> (Touch 'n Go eWallet / DuitNow QR / FPX). Wasap Clear <strong>tidak pernah mengumpul, melihat, mengakses, atau menyimpan</strong> kata laluan perbankan internet, nombor kad kredit/debit, kod CVV, atau PIN e-dompet anda.</p>
   </div>
   <div class="legal-section">
     <h3>4. Kawalan Keselamatan, Tempoh Simpanan &amp; Hak Pengguna</h3>
     <p>Semua sambungan dilindungi penyulitan HTTPS/TLS, sesi log masuk dikunci melalui kuki <code>HttpOnly</code> bertandatangan kriptografi, dan semakan fail dilakukan sebelum pemprosesan. Rekod nombor telefon dan status langganan hanya disimpan sepanjang tempoh penggunaan aktif perkhidmatan.</p>
-    <p>Di bawah PDPA 2010, anda berhak untuk mengakses, membetulkan, atau memohon pemadaman rekod nombor telefon anda daripada pangkalan data kami dengan menghubungi saluran sokongan rasmi <strong>Heejra Centre (Clear Status)</strong> melalui WhatsApp rasmi perkhidmatan.</p>
+    <p>Di bawah PDPA 2010, anda berhak untuk mengakses, membetulkan, atau memohon pemadaman rekod nombor telefon anda daripada pangkalan data kami dengan menghubungi saluran sokongan rasmi <strong>Heejra Centre (Wasap Clear)</strong> melalui WhatsApp rasmi perkhidmatan.</p>
   </div>
 `;
 const LEGAL_TERMS_HTML = `
   <div class="legal-section">
     <h3>1. Skop Perkhidmatan</h3>
-    <p><strong>Clear Status</strong> (dikendalikan oleh <strong>Heejra Centre</strong>) menyediakan perkhidmatan automasi pengoptimuman video dan foto berdefinisi tinggi (HD) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
+    <p><strong>Wasap Clear</strong> (dikendalikan oleh <strong>Heejra Centre</strong>) menyediakan perkhidmatan automasi pengoptimuman video dan foto berdefinisi tinggi (HD) bagi mengurangkan kemerosotan kualiti mampatan di WhatsApp Status. Dengan mengakses laman web atau bot WhatsApp ini, anda bersetuju mematuhi Terma &amp; Syarat ini di bawah <strong>Akta Perdagangan Elektronik 2006</strong> dan <strong>Akta Perlindungan Pengguna 1999</strong>.</p>
   </div>
   <div class="legal-section">
     <h3>2. Pelan Percuma Harian &amp; Langganan RM11.99 / 30 Hari</h3>
@@ -268,7 +268,7 @@ const LEGAL_TERMS_HTML = `
   </div>
   <div class="legal-section">
     <h3>5. Penafian Pihak Ketiga &amp; Bidang Kuasa</h3>
-    <p>Clear Status beroperasi secara bebas dan tidak bergabung secara rasmi dengan WhatsApp LLC atau Meta Platforms, Inc. Ketersediaan penghantaran bergantung kepada kestabilan rangkaian internet dan perkhidmatan WhatsApp. Terma &amp; Syarat ini ditadbir dan ditafsirkan mengikut <strong>Undang-Undang Malaysia</strong>.</p>
+    <p>Wasap Clear beroperasi secara bebas dan tidak bergabung secara rasmi dengan WhatsApp LLC atau Meta Platforms, Inc. Ketersediaan penghantaran bergantung kepada kestabilan rangkaian internet dan perkhidmatan WhatsApp. Terma &amp; Syarat ini ditadbir dan ditafsirkan mengikut <strong>Undang-Undang Malaysia</strong>.</p>
   </div>
 `;
 
@@ -277,7 +277,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Clear Status — Muat Naik WhatsApp Status HD Tanpa Pecah</title>
+  <title>Wasap Clear — Muat Naik WhatsApp Status HD Tanpa Pecah</title>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#080908">
   <meta name="description" content="Muat naik video &amp; foto berkualiti tinggi untuk WhatsApp Status tanpa pecah. Pemprosesan pantas &amp; penghantaran terus ke WhatsApp dengan jaminan zero-retention.">
@@ -984,9 +984,9 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
   <div class="page">
     <!-- Floating Capsule Navbar -->
     <header class="navbar">
-      <a href="/" class="brand" aria-label="Clear Status Utama">
+      <a href="/" class="brand" aria-label="Wasap Clear Utama">
         <span class="brand-dot" aria-hidden="true"></span>
-        <span>Clear Status</span>
+        <span>Wasap Clear</span>
       </a>
       <span id="navbar-status-pill" class="nav-pill">WhatsApp Status HD</span>
     </header>
@@ -1000,7 +1000,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
         <div class="hero-copy">
           <div class="telemetry-pill mono">Video &amp; Foto HD &bull; Anti-Pecah &bull; Zero-Retention</div>
           <h1>Muat naik Status WhatsApp <span class="accent">kekal tajam</span> tanpa pecah</h1>
-          <p class="hero-sub">Hantar fail video atau foto asal terus melalui web ini untuk memintas mampatan WhatsApp. Bot Clear Status memproses media anda kepada kualiti HD yang lancar dan menghantarnya terus ke WhatsApp anda.</p>
+          <p class="hero-sub">Hantar fail video atau foto asal terus melalui web ini untuk memintas mampatan WhatsApp. Bot Wasap Clear memproses media anda kepada kualiti HD yang lancar dan menghantarnya terus ke WhatsApp anda.</p>
           <div class="hero-actions">
             <a href="#otp-login-card" class="btn btn-primary">Mula Percuma</a>
             <a href="#pricing-card" class="hero-link">Lihat pelan RM11.99 &rarr;</a>
@@ -1009,13 +1009,13 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
 
         <!-- Interactive Split-Screen Quality Comparison Slider -->
         <div class="compare-frame reveal reveal-d1">
-          <div id="compare-stage" class="compare-stage" role="slider" aria-label="Perbandingan kualiti WhatsApp Biasa vs Clear Status HD" aria-valuemin="5" aria-valuemax="95" aria-valuenow="52" tabindex="0">
+          <div id="compare-stage" class="compare-stage" role="slider" aria-label="Perbandingan kualiti WhatsApp Biasa vs Wasap Clear HD" aria-valuemin="5" aria-valuemax="95" aria-valuenow="52" tabindex="0">
             <canvas id="canvas-before" class="compare-canvas"></canvas>
             <div id="compare-clip" class="compare-clip">
               <canvas id="canvas-after" class="compare-canvas"></canvas>
             </div>
             <span class="compare-tag left">WhatsApp Biasa</span>
-            <span class="compare-tag right">Clear Status HD</span>
+            <span class="compare-tag right">Wasap Clear HD</span>
             <div id="compare-divider" class="compare-divider"></div>
             <div id="compare-handle" class="compare-handle" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/></svg>
@@ -1023,7 +1023,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           </div>
           <div class="compare-caption">
             <span>Seret pemisah untuk bandingkan ketajaman</span>
-            <span class="mono">Clear Status HD Engine</span>
+            <span class="mono">Wasap Clear HD Engine</span>
           </div>
         </div>
       </section>
@@ -1093,7 +1093,7 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
             </li>
           </ul>
           <button id="logged-out-subscribe-btn" class="btn btn-primary btn-full" type="button">Langgan Sekarang — RM11.99</button>
-          <p class="muted" style="font-size:12px; margin-top:10px; text-align:center;">Percuma 1 video &amp; 1 foto setiap hari selepas log masuk</p>
+          <p class="muted" style="font-size:12px; margin-top:10px; text-align:center;">Disarankan bayar melalui <strong>Touch &#39;n Go eWallet</strong> atau <strong>DuitNow QR</strong> untuk pengesahan pantas &bull; Percuma 1 video &amp; 1 foto setiap hari selepas log masuk</p>
         </div>
       </section>
 
@@ -1183,13 +1183,14 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
         <h2 style="margin-top:6px;">WhatsApp Status HD — RM11.99 / 30 Hari</h2>
         <p class="muted" style="margin-top:6px;">Unlimited video &amp; foto HD tanpa pecah, auto-potong 60s, dan sokongan penuh semua format iPhone &amp; Android. Pengaktifan automatik selepas bayaran.</p>
         <button id="logged-in-subscribe-btn" class="btn btn-primary btn-full" style="margin-top:16px;" type="button">Langgan Sekarang — RM11.99</button>
+        <p class="muted" style="font-size:12px; margin-top:10px; text-align:center;">Disarankan bayar melalui <strong>Touch &#39;n Go eWallet</strong> atau <strong>DuitNow QR</strong> untuk pengaktifan pantas.</p>
         <div id="checkout-alert" class="alert" role="alert"></div>
       </section>
     </main>
 
     <!-- Luxury Legal Footer -->
     <footer class="footer">
-      <div>&copy; <span id="footer-year"></span> <strong>Heejra Centre</strong> (Clear Status). Hak cipta terpelihara.</div>
+      <div>&copy; <span id="footer-year"></span> <strong>Heejra Centre</strong> (Wasap Clear). Hak cipta terpelihara.</div>
       <div class="footer-links">
         <button type="button" class="footer-link" id="open-privacy-modal">Dasar Privasi &amp; PDPA 2010</button>
         <button type="button" class="footer-link" id="open-terms-modal">Terma &amp; Syarat</button>
@@ -1739,7 +1740,7 @@ function buildLegalPageHtml(title, subtitle, bodyHtml) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>${title} — Clear Status</title>
+  <title>${title} — Wasap Clear</title>
   <meta name="theme-color" content="#080908">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1777,11 +1778,11 @@ function buildLegalPageHtml(title, subtitle, bodyHtml) {
 <body>
   <div class="wrap">
     <header class="topbar">
-      <a href="/" class="brand"><span class="dot"></span><span>Clear Status</span></a>
+      <a href="/" class="brand"><span class="dot"></span><span>Wasap Clear</span></a>
       <a href="/" class="back-link">&larr; Kembali ke Portal</a>
     </header>
     <main class="card">
-      <div class="eyebrow">Heejra Centre (Clear Status)</div>
+      <div class="eyebrow">Heejra Centre (Wasap Clear)</div>
       <h1>${title}</h1>
       <p class="sub">${subtitle}</p>
       ${bodyHtml}
@@ -1808,7 +1809,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Clear Status Admin</title>
+  <title>Wasap Clear Admin</title>
   <link rel="manifest" href="/admin-manifest.json">
   <meta name="theme-color" content="#0A0B08">
   <meta name="mobile-web-app-capable" content="yes">
@@ -2095,7 +2096,7 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <span>Clear Status</span>
+        <span>Wasap Clear</span>
         <span id="live-indicator" class="live-pill hidden"><span class="live-dot"></span>LIVE</span>
       </div>
       <div style="display:flex; align-items:center; gap:6px;">
