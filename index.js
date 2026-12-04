@@ -386,35 +386,63 @@ function findReferrerByMessage(users, rawText) {
     if (!text) return null;
 
     const refMap = new Map();
+    const uniqueUsers = [];
+    const seenPhones = new Set();
     for (const u of Object.values(users)) {
-        if (!u || !u.refCode) continue;
-        const cleanRef = String(u.refCode).toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (cleanRef.length >= 3 && !refMap.has(cleanRef)) {
-            refMap.set(cleanRef, u);
+        if (!u) continue;
+        if (u.phone && !seenPhones.has(u.phone)) {
+            seenPhones.add(u.phone);
+            uniqueUsers.push(u);
+        }
+        const codes = [u.refCode, ...(Array.isArray(u.altRefCodes) ? u.altRefCodes : [])].filter(Boolean);
+        for (const c of codes) {
+            const cleanRef = String(c).toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (cleanRef.length >= 3 && !refMap.has(cleanRef)) {
+                refMap.set(cleanRef, u);
+            }
         }
     }
-    if (refMap.size === 0) return null;
 
-    // 1. Keseluruhan mesej dibersihkan daripada simbol/jarak (cth: "*ALIF123*", "ALIF 123", "ALIF123.")
+    const candidates = [];
+    // 1. Keseluruhan mesej dibersihkan daripada simbol/jarak (cth: "*FARIS166*", "FARIS 166", "FARIS166.")
     const fullClean = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (fullClean && refMap.has(fullClean)) {
-        return refMap.get(fullClean);
+    if (fullClean) {
+        if (refMap.has(fullClean)) return refMap.get(fullClean);
+        candidates.push(fullClean);
     }
 
-    // 2. Setiap token perkataan dibersihkan (cth: "kod referal ALIF123", "guna kod: *ALIF123*")
+    // 2. Setiap token perkataan dibersihkan (cth: "kod referal FARIS166", "guna kod: *FARIS166*")
     const rawTokens = text.split(/[\s,;|/\\()\[\]{}"'`]+/).filter(Boolean);
     const cleanTokens = rawTokens.map(t => t.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean);
     for (const tok of cleanTokens) {
-        if (tok.length >= 3 && refMap.has(tok)) {
-            return refMap.get(tok);
+        if (tok.length >= 3) {
+            if (refMap.has(tok)) return refMap.get(tok);
+            candidates.push(tok);
         }
     }
 
-    // 3. Gabungan 2 token bersebelahan (cth: "kod saya ALIF 123" -> "ALIF123")
+    // 3. Gabungan 2 token bersebelahan (cth: "kod saya FARIS 166" -> "FARIS166")
     for (let i = 0; i < cleanTokens.length - 1; i++) {
         const pair = cleanTokens[i] + cleanTokens[i + 1];
-        if (pair.length >= 4 && refMap.has(pair)) {
-            return refMap.get(pair);
+        if (pair.length >= 4) {
+            if (refMap.has(pair)) return refMap.get(pair);
+            candidates.push(pair);
+        }
+    }
+
+    // 4. Fallback kod lama (<NAMA><3-4 DIGIT>) bagi ahli aktif yang kodnya terjana semula semasa pemulihan data
+    const activeUsers = uniqueUsers.filter(u => hasAnyAccess(u, false));
+    for (const cand of candidates) {
+        const match = cand.match(/^([A-Z]{3,16})(\d{3,4})$/);
+        if (!match) continue;
+        const prefix = match[1];
+        const matchingActive = activeUsers.filter(u => {
+            const core = extractCoreName(u.name || '').toUpperCase().replace(/[^A-Z]/g, '');
+            const words = String(u.name || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+            return core === prefix || words.includes(prefix);
+        });
+        if (matchingActive.length === 1) {
+            return matchingActive[0];
         }
     }
 
@@ -3629,7 +3657,7 @@ function applyPendingUserMigrations() {
     try {
         const cfg = loadConfig();
         if (!cfg.migrations) cfg.migrations = {};
-        if (cfg.migrations.alifRef1_v1 && cfg.migrations.nazhanRefAlif_v1 && cfg.migrations.irfanAnuarPlus2Months_v1) {
+        if (cfg.migrations.alifRef1_v1 && cfg.migrations.nazhanRefAlif_v1 && cfg.migrations.irfanAnuarPlus2Months_v1 && cfg.migrations.faris166RefCode_v1) {
             return false;
         }
 
@@ -3681,6 +3709,24 @@ function applyPendingUserMigrations() {
             usersChanged = true;
             cfgChanged = true;
             console.log(`[Migration] Extended Irfan Anuar (${irfan.phone}) by +2 months (+60 days).`);
+        }
+
+        const faris = uniqueUsers.find(u => u.phone === '25752791736343')
+            || uniqueUsers.find(u => (u.name || '').toLowerCase().includes('faris ramlan'))
+            || uniqueUsers.find(u => (u.name || '').toLowerCase().includes('faris'));
+        if (faris && !cfg.migrations.faris166RefCode_v1) {
+            const oldCode = faris.refCode;
+            if (oldCode && oldCode.toUpperCase() !== 'FARIS166') {
+                if (!Array.isArray(faris.altRefCodes)) faris.altRefCodes = [];
+                if (!faris.altRefCodes.includes(oldCode)) faris.altRefCodes.push(oldCode);
+            }
+            faris.refCode = 'FARIS166';
+            users[faris.phone] = faris;
+            if (faris.lid) users[faris.lid] = faris;
+            cfg.migrations.faris166RefCode_v1 = true;
+            usersChanged = true;
+            cfgChanged = true;
+            console.log(`[Migration] Restored Faris Ramlan (${faris.phone}) referral code to FARIS166 (prev: ${oldCode || 'none'}).`);
         }
 
         if (usersChanged) saveUsers(users);
