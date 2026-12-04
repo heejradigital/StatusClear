@@ -104,5 +104,12 @@
     "expiresDateStr": "25/12/2026",
     "linkedTo": "60137758494",
     "lid": "105248693735648"
+  },
+  "601151575682": {
+    "name": "User 5682",
+    "target": "601151575682",
+    "registeredAt": "2026-11-27T13:51:00.000Z",
+    "expiresTimestamp": 1798379460000,
+    "expiresDateStr": "27/12/2026"
   }
 }
