@@ -5137,7 +5137,23 @@ function ensureHttpServer() {
         }
     });
 
-    app.post('/api/admin/restore-subscriber', verifyCsrf, requireAdminAuth, (req, res) => {
+    async function bindUserLidOnWhatsApp(users, targetUser) {
+        if (!targetUser || !targetUser.phone || String(targetUser.phone).startsWith('tg_') || !currentSock) return;
+        try {
+            const checkJid = targetUser.phone.includes('@') ? targetUser.phone : `${targetUser.phone}@s.whatsapp.net`;
+            const [waUser] = await currentSock.onWhatsApp(checkJid);
+            if (waUser && waUser.lid) {
+                const cleanLid = normalizeIdentifier(waUser.lid);
+                if (cleanLid) {
+                    targetUser.lid = cleanLid;
+                    users[cleanLid] = targetUser;
+                    console.log(`[Admin LID Bind] ${targetUser.phone} -> ${cleanLid}`);
+                }
+            }
+        } catch {}
+    }
+
+    app.post('/api/admin/restore-subscriber', verifyCsrf, requireAdminAuth, async (req, res) => {
         const rawPhone = String(req.body?.phone || '').trim();
         const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
         if (!targetPhone || targetPhone.length < 6) {
@@ -5177,6 +5193,7 @@ function ensureHttpServer() {
             targetUser.subscribedAt = targetUser.subscribedAt || new Date().toISOString();
             targetUser.status = 'ACTIVE';
         }
+        await bindUserLidOnWhatsApp(users, targetUser);
         saveUsers(users);
         return res.json({
             success: true,
@@ -5336,7 +5353,7 @@ function ensureHttpServer() {
         });
     });
 
-    app.post('/api/admin/user-action', verifyCsrf, requireAdminAuth, (req, res) => {
+    app.post('/api/admin/user-action', verifyCsrf, requireAdminAuth, async (req, res) => {
         const action = String(req.body?.action || '');
         const rawPhone = String(req.body?.phone || '').trim();
         const targetPhone = rawPhone.startsWith('tg_') ? rawPhone : normalizeIdentifier(rawPhone);
@@ -5381,6 +5398,7 @@ function ensureHttpServer() {
                 targetUser.subscribedAt = targetUser.subscribedAt || new Date().toISOString();
                 targetUser.status = 'ACTIVE';
             }
+            await bindUserLidOnWhatsApp(users, targetUser);
             saveUsers(users);
             return res.json({ success: true, message: `Ahli ${targetUser.phone} diaktifkan (+${days} hari).` });
         }
@@ -5398,6 +5416,7 @@ function ensureHttpServer() {
             targetUser.expiredAt = Math.max(targetUser.waExpiredAt, targetUser.ttExpiredAt || 0);
             targetUser.subscriptionExpiry = targetUser.waExpiredAt;
             targetUser.status = 'ACTIVE';
+            await bindUserLidOnWhatsApp(users, targetUser);
             saveUsers(users);
             return res.json({ success: true, message: `Langganan 30 hari diaktifkan untuk ${targetUser.phone}.` });
         }
