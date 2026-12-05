@@ -2313,118 +2313,22 @@ function getWaBaseSpec(probeOrFps) {
     };
 }
 
-const HIGH_MOTION_UMH_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.15:qcomp=0.80:deblock=-1,-1:chroma_qp_offset=-2:nr=100:open-gop=0';
+const HIGH_MOTION_UMH_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.10:qcomp=0.80:deblock=-1,-1:chroma_qp_offset=-2:nr=0:open-gop=0';
 const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
 
-async function probeSceneComplexity(inPath, binPath, probeInfo) {
-    if (probeInfo && probeInfo._sceneComplexity) {
-        return probeInfo._sceneComplexity;
-    }
-
-    const durationSec = Number(probeInfo?.duration || 0);
-    const midSec = durationSec > 2 ? Math.max(0, Math.floor(durationSec / 2)) : 0;
-    const shortSide = Number(probeInfo?.shortSide || Math.min(probeInfo?.width || 1080, probeInfo?.height || 1920));
-    const srcBitrateKbps = Number(probeInfo?.srcBitrateKbps || Math.round((Number(probeInfo?.bitRateBps || 0)) / 1000));
-    const isUltraWide = !!probeInfo?.isUltraWide;
-    const isHighGrainBitrate = (shortSide <= 1080 && srcBitrateKbps > 15000);
-
-    let avgLuma = null;
-    let avgTemporalDiff = null;
-
-    try {
-        const output = await new Promise((resolve) => {
-            const args = [
-                '-v', 'error',
-                '-ss', String(midSec),
-                '-t', '1',
-                '-i', inPath,
-                '-vf', 'scale=320:-2,signalstats,metadata=print:file=-',
-                '-an', '-sn', '-dn',
-                '-f', 'null',
-                '-'
-            ];
-            execFile(binPath, args, { timeout: 4000, maxBuffer: 1024 * 1024 * 4 }, (err, stdout, stderr) => {
-                resolve(`${stdout || ''}\n${stderr || ''}`);
-            });
-        });
-
-        const yavgMatches = [...output.matchAll(/YAVG[=:]\s*([0-9]+(?:\.[0-9]+)?)/gi)]
-            .map(m => parseFloat(m[1]))
-            .filter(v => !isNaN(v));
-        const ydifMatches = [...output.matchAll(/YDIF[=:]\s*([0-9]+(?:\.[0-9]+)?)/gi)]
-            .map(m => parseFloat(m[1]))
-            .filter(v => !isNaN(v));
-
-        if (yavgMatches.length > 0) {
-            avgLuma = yavgMatches.reduce((a, b) => a + b, 0) / yavgMatches.length;
-        }
-        if (ydifMatches.length > 0) {
-            avgTemporalDiff = ydifMatches.reduce((a, b) => a + b, 0) / ydifMatches.length;
-        }
-    } catch {}
-
-    const isHighEntropyScene = !!(
-        (avgTemporalDiff !== null && avgTemporalDiff > 11) ||
-        (avgLuma !== null && avgLuma < 72) ||
-        isUltraWide ||
-        isHighGrainBitrate
-    );
-
-    const result = {
-        avgLuma,
-        avgTemporalDiff,
-        isUltraWide,
-        isHighGrainBitrate,
-        srcBitrateKbps,
-        isHighEntropyScene,
-        isChallengingScene: isHighEntropyScene
-    };
-    if (probeInfo && typeof probeInfo === 'object') {
-        probeInfo._sceneComplexity = result;
-    }
-    console.log(
-        `[Scene Probe] YAVG=${avgLuma !== null ? avgLuma.toFixed(1) : 'n/a'} | YDIF=${avgTemporalDiff !== null ? avgTemporalDiff.toFixed(1) : 'n/a'} | 0.5x=${isUltraWide} | highDetail=${isHighGrainBitrate} (${srcBitrateKbps}kbps) => highEntropy=${isHighEntropyScene}`
-    );
-    return result;
-}
-
-function computeWaBppBudget(probeInfo, segDurationSec, isHighFps, targetNumericFps, hasAudio, isHighEntropyScene, isSplit = false) {
-    const targetMegaBytes = isSplit ? 14.2 : 15.6;
+function computeWaMasterBitrate(segDurationSec, isHighFps, hasAudio, isSplit = false) {
+    const targetMegaBytes = isSplit ? 22.0 : 27.2;
     const totalBudgetKbps = Math.floor((targetMegaBytes * 1024 * 8) / Math.max(segDurationSec, 1));
     const audioKbps = hasAudio ? 160 : 0;
-    const maxKbps = Math.max(2400, Math.min(isHighFps ? 5400 : 3800, totalBudgetKbps - audioKbps));
-
-    const rawW = Number(probeInfo?.width || 1080);
-    const rawH = Number(probeInfo?.height || 1920);
-    const minDim = Math.max(1, Math.min(rawW, rawH));
-    const maxDim = Math.max(rawW, rawH);
-    const aspectRatio = Math.max(1.0, Math.min(2.5, maxDim / minDim || (16 / 9)));
-
-    const minRequiredBpp = isHighEntropyScene ? 0.072 : 0.052;
-    let effectiveShortSide = 720;
-    let finalBpp = 0;
-
-    for (const cand of [1080, 864, 720]) {
-        const pixelsPerFrame = cand * Math.round(cand * aspectRatio);
-        const bpp = (maxKbps * 1000) / (pixelsPerFrame * Math.max(1, targetNumericFps));
-        effectiveShortSide = cand;
-        finalBpp = bpp;
-        if (bpp >= minRequiredBpp) break;
-    }
-
-    console.log(
-        `[BPP Ladder] dur=${segDurationSec.toFixed(1)}s | split=${isSplit} | maxKbps=${maxKbps}k | fps=${targetNumericFps} | highEntropy=${isHighEntropyScene} | res=${effectiveShortSide}p | BPP=${finalBpp.toFixed(4)} (min=${minRequiredBpp})`
-    );
-    return { maxKbps, effectiveShortSide, finalBpp };
+    const maxKbps = Math.max(3800, Math.min(isHighFps ? 10000 : 7500, totalBudgetKbps - audioKbps));
+    return maxKbps;
 }
 
 function canSmartZeroReencodeRemux(inputPath, probeInfo, targetShortSide = 1080) {
     try {
         if (!inputPath || !fs.existsSync(inputPath) || !probeInfo) return false;
         const inputBytes = fs.statSync(inputPath).size;
-        if (!inputBytes || inputBytes > Math.floor(15.8 * 1024 * 1024)) return false;
-        const srcBitrateKbps = Number(probeInfo.srcBitrateKbps || Math.round((Number(probeInfo.bitRateBps || 0)) / 1000));
-        if (srcBitrateKbps > 9500) return false;
+        if (!inputBytes || inputBytes > Math.floor(27.5 * 1024 * 1024)) return false;
         const videoCodec = String(probeInfo.videoCodec || '').toLowerCase();
         const pixFmt = String(probeInfo.pixFmt || '').toLowerCase();
         const isHdr = !!probeInfo.isHDR;
@@ -2448,7 +2352,9 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo, targetShortSide = 1080)
     }
 }
 
-function buildWaFilterChain(binPath, effectiveShortSide, isHDR, colorTransfer = '', isHighEntropyScene = false) {
+function buildWaFilterChain(binPath, isHDR, colorTransfer = '') {
+    const hasCas = checkCasSupport(binPath);
+    const sharpFilter = hasCas ? 'cas=strength=0.22' : 'unsharp=5:5:0.22:5:5:0.0';
     const filterParts = [];
 
     if (isHDR) {
@@ -2461,26 +2367,13 @@ function buildWaFilterChain(binPath, effectiveShortSide, isHDR, colorTransfer = 
         }
     }
 
-    if (isHighEntropyScene) {
-        filterParts.push(
-            `scale='if(gt(iw,ih),-2,${effectiveShortSide})':'if(gt(iw,ih),${effectiveShortSide},-2)':flags=lanczos`,
-            'setsar=1',
-            'hqdn3d=0.6:1.0:1.5:2.0',
-            'deband=1thr=0.015:2thr=0.015:3thr=0.015',
-            'eq=contrast=1.02:saturation=1.04',
-            'format=yuv420p'
-        );
-    } else {
-        const hasCas = checkCasSupport(binPath);
-        const sharpFilter = hasCas ? 'cas=strength=0.16' : 'unsharp=5:5:0.16:5:5:0.0';
-        filterParts.push(
-            `scale='if(gt(iw,ih),-2,${effectiveShortSide})':'if(gt(iw,ih),${effectiveShortSide},-2)':flags=lanczos`,
-            'setsar=1',
-            'eq=contrast=1.02:saturation=1.03',
-            sharpFilter,
-            'format=yuv420p'
-        );
-    }
+    filterParts.push(
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+        'setsar=1',
+        'eq=contrast=1.02:saturation=1.03',
+        sharpFilter,
+        'format=yuv420p'
+    );
 
     return filterParts.join(',');
 }
@@ -2564,12 +2457,10 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
         : null;
     const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
 
-    const sceneInfo = await probeSceneComplexity(inputPath, binPath, probeInfo);
-    const isHighEntropyScene = !!sceneInfo.isHighEntropyScene;
     const { targetFps, exactFpsStr, gop, isHighFps, h264Level } = resolveNativeCadence(srcFps);
     const segDurationSec = Math.max(durationSec, 1);
 
-    // Layer 1: Lossless Smart Zero-Reencode Bypass (-c copy) for clean <= 15.8 MB, <= 9500 kbps H.264 SDR clips
+    // Layer 1: True Lossless Bypass (-c copy) for clean <= 27.5 MB 1080p H.264 SDR originals
     if (canSmartZeroReencodeRemux(inputPath, probeInfo, 1080)) {
         try {
             const remuxArgs = [
@@ -2586,7 +2477,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             await runFfmpegOnce(binPath, remuxArgs, 120000);
             if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
                 incrementStat('videosProcessed');
-                console.log(`[Layer 1 Smart Zero-Reencode WA] Remux lossless berjaya (${(fs.statSync(outputPath).size / (1024 * 1024)).toFixed(2)} MB)`);
+                console.log(`[Layer 1 Lossless Bypass WA] Remux 100% lossless berjaya (${(fs.statSync(outputPath).size / (1024 * 1024)).toFixed(2)} MB)`);
                 return { is4K: false, resLabel: '1080p', targetFps, crfVal: 'copy', maxRate: 'copy', audioCopied: hasAudio, remuxed: true };
             }
         } catch (remuxErr) {
@@ -2595,23 +2486,14 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
         }
     }
 
-    // Layer 2: Mathematical BPP Resolution Ladder + UMH/subme=7/trellis=1 + 120000 Timescale CFR + 48kHz Clock
-    const { maxKbps, effectiveShortSide } = computeWaBppBudget(
-        probeInfo,
-        segDurationSec,
-        isHighFps,
-        targetFps,
-        hasAudio,
-        isHighEntropyScene,
-        false
-    );
-    const resLabel = effectiveShortSide === 1080 ? '1080p' : `${effectiveShortSide}p`;
-
-    const crfVal = isHighEntropyScene ? '19' : '18';
+    // Layer 2: Full 1080p Master Quality (CRF 17 / 10 Mbps / <= 27.2 MB) + Lanczos + CAS 0.22 + 120000 CFR
+    const maxKbps = computeWaMasterBitrate(segDurationSec, isHighFps, hasAudio, false);
+    const resLabel = '1080p';
+    const crfVal = segDurationSec > 45 ? '18' : '17';
     const maxRate = `${maxKbps}k`;
     const bufSize = `${maxKbps * 2}k`;
-    const vfChain = buildWaFilterChain(binPath, effectiveShortSide, isHDR, probeInfo?.colorTransfer, isHighEntropyScene);
-    const fallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR);
+    const vfChain = buildWaFilterChain(binPath, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR);
 
     const buildArgs = (vfStr) => {
         const a = [
@@ -2673,7 +2555,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
     const fallbackArgs = buildArgs(fallbackVf);
     await runFfmpegWithIphoneFallback(binPath, primaryArgs, fallbackArgs, outputPath, 360000, 'FFmpeg WA');
     incrementStat('videosProcessed');
-    return { is4K: false, resLabel, targetFps, crfVal, maxRate, audioCopied: false, isHighEntropyScene };
+    return { is4K: false, resLabel, targetFps, crfVal, maxRate, audioCopied: false };
 }
 
 async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, startSec, clipDur) {
@@ -2687,27 +2569,16 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
         : null;
     const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
 
-    const sceneInfo = await probeSceneComplexity(inputPath, binPath, probeInfo);
-    const isHighEntropyScene = !!sceneInfo.isHighEntropyScene;
     const { targetFps, exactFpsStr, gop, isHighFps, h264Level } = resolveNativeCadence(srcFps);
-
     const segDurationSec = Math.max(Number(clipDur || 0), 1);
-    const { maxKbps, effectiveShortSide } = computeWaBppBudget(
-        probeInfo,
-        segDurationSec,
-        isHighFps,
-        targetFps,
-        hasAudio,
-        isHighEntropyScene,
-        true
-    );
-    const resLabel = effectiveShortSide === 1080 ? '1080p' : `${effectiveShortSide}p`;
+    const maxKbps = computeWaMasterBitrate(segDurationSec, isHighFps, hasAudio, true);
+    const resLabel = '1080p';
 
-    const crfVal = isHighEntropyScene ? '19' : '18';
+    const crfVal = '17';
     const maxRate = `${maxKbps}k`;
     const bufSize = `${maxKbps * 2}k`;
-    const vfChain = buildWaFilterChain(binPath, effectiveShortSide, isHDR, probeInfo?.colorTransfer, isHighEntropyScene);
-    const fallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR);
+    const vfChain = buildWaFilterChain(binPath, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR);
 
     const buildArgs = (vfStr) => {
         const a = [
@@ -2768,7 +2639,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
     };
 
     await runFfmpegWithIphoneFallback(binPath, buildArgs(vfChain), buildArgs(fallbackVf), partPath, 300000, 'FFmpeg WASPLIT');
-    return { is4K: false, resLabel, targetFps, crfVal, maxRate, isHighEntropyScene };
+    return { is4K: false, resLabel, targetFps, crfVal, maxRate };
 }
 
 function cleanupStaleTempMedia(maxAgeMs = 15 * 60 * 1000) {
@@ -2808,10 +2679,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
     const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
     const durationSec = Number(probeInfo?.duration || 0);
 
-    const sceneInfo = await probeSceneComplexity(inputPath, binPath, probeInfo);
-    const isHighEntropyScene = !!sceneInfo.isHighEntropyScene;
-
-    // Layer 1: Lossless Smart Zero-Reencode Bypass (-c copy) for clean <= 15.8 MB, <= 9500 kbps H.264 SDR clips
+    // Layer 1: True Lossless Bypass (-c copy) for clean <= 27.5 MB 1080p H.264 SDR originals
     if ((!maxDurationSec || (durationSec > 0 && durationSec <= maxDurationSec)) && canSmartZeroReencodeRemux(inputPath, probeInfo, 1080)) {
         try {
             const remuxArgs = [
@@ -2828,7 +2696,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             await runFfmpegOnce(binPath, remuxArgs, 120000);
             if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
                 incrementStat('videosProcessed');
-                console.log(`[Layer 1 Smart Zero-Reencode TT] Remux lossless berjaya (${(fs.statSync(outputPath).size / (1024 * 1024)).toFixed(2)} MB)`);
+                console.log(`[Layer 1 Lossless Bypass TT] Remux 100% lossless berjaya (${(fs.statSync(outputPath).size / (1024 * 1024)).toFixed(2)} MB)`);
                 return;
             }
         } catch (remuxErr) {
@@ -2837,7 +2705,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         }
     }
 
-    const vfChain = buildWaFilterChain(binPath, 1080, isHDR, probeInfo?.colorTransfer, isHighEntropyScene);
+    const vfChain = buildWaFilterChain(binPath, isHDR, probeInfo?.colorTransfer);
     const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR);
 
     const buildArgs = (vfStr) => {
@@ -2905,10 +2773,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     cleanupStaleTempMedia(15 * 60 * 1000);
     const srcFps = Number(probeInfo?.fps || sourceFps || 30);
     const { exactFpsStr, gop, h264Level, targetBitrate, minRate, maxRate, bufSize } = getTikTokEncodeSpec(srcFps);
-    const sceneInfo = await probeSceneComplexity(inputPath, binPath, probeInfo);
-    const isHighEntropyScene = !!sceneInfo.isHighEntropyScene;
     const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.16' : 'unsharp=5:5:0.16:5:5:0.0';
+    const sharpFilter = hasCas ? 'cas=strength=0.22' : 'unsharp=5:5:0.22:5:5:0.0';
     const cleanTransfer = String(sourceTransfer || '').toLowerCase();
     const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
     const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
@@ -2919,13 +2785,9 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
 
     const filterParts = [
         "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
-        'setsar=1'
+        'setsar=1',
+        sharpFilter
     ];
-    if (isHighEntropyScene) {
-        filterParts.push('hqdn3d=0.6:1.0:1.5:2.0', 'deband=1thr=0.015:2thr=0.015:3thr=0.015');
-    } else {
-        filterParts.push(sharpFilter);
-    }
     if (isNativeHdr) {
         filterParts.push('format=yuv420p10le');
     } else {
