@@ -118,5 +118,12 @@
     "registeredAt": "2026-12-05T13:28:00.000Z",
     "expiresTimestamp": 1799070000000,
     "expiresDateStr": "4/1/2027"
+  },
+  "60189652100": {
+    "name": "User 2100",
+    "target": "60189652100",
+    "registeredAt": "2026-11-24T00:00:00.000Z",
+    "expiresTimestamp": 1798156800000,
+    "expiresDateStr": "24/12/2026"
   }
 }
