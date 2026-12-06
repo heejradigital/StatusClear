@@ -12,7 +12,8 @@
     "heic-convert": "^2.1.0",
     "multer": "^2.5.0",
     "pino": "^9.6.0",
-    "qrcode-terminal": "^0.12.0"
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.33.5"
   },
   "devDependencies": {
     "ffmpeg-static": "^5.2.0",

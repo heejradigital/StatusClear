@@ -36,6 +36,8 @@ const crypto = require('crypto');
 const os = require('os');
 const { pipeline } = require('stream/promises');
 const heicConvert = require('heic-convert');
+let sharpLib = null;
+try { sharpLib = require('sharp'); } catch {}
 const express = require('express');
 const multer = require('multer');
 
@@ -1382,6 +1384,7 @@ function getUserMediaQueue(userKey) {
             readyQueue: [],
             isProcessing: false,
             activeBatchMode: null,
+            armedSecretMode: null,
             queueWarned: false,
             quotaWarned: false,
             batchPromptSent: false
@@ -1653,29 +1656,49 @@ async function processUserQueue(userKey) {
                                 if (fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
                             }
 
-                            console.log(`[FFmpeg Imej] Meningkatkan foto ke 2560px QHD+ dengan penapis Lanczos & CAS...`);
-                            const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
-
-                            const sizeKB = (sizeBytes / 1024).toFixed(1);
-                            const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
-
+                            const isIghPhoto = (job.mode === 'IGH');
                             const sendSock = currentSock || activeSock;
-                            const imgSent = await safeSendMessage(sendSock, remoteJid, {
-                                image: { stream: fs.createReadStream(outputPath) }
-                            }, quoteOpts);
-                            if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
-                                storeCachedMessage(imgSent.key.id, imgSent.message);
-                            }
+                            let sizeKB = '0.0';
+                            let imgSent = null;
 
-                            await sendCachedMessage(sendSock, remoteJid, {
-                                text:
-                                    `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
-                                    `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
-                                    `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
-                                    `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
-                                    `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
-                            });
-                            void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
+                            if (isIghPhoto) {
+                                console.log(`[IGH Photo] Memproses foto arkib IG Story & Highlights (1080px sRGB MozJPEG)...`);
+                                const { sizeBytes } = await enhanceIghPhoto(inputPath, outputPath, ffmpegPath);
+                                sizeKB = (sizeBytes / 1024).toFixed(1);
+                                imgSent = await safeSendMessage(sendSock, remoteJid, {
+                                    document: { stream: fs.createReadStream(outputPath) },
+                                    mimetype: 'image/jpeg',
+                                    fileName: 'ClearStatus_IGH.jpg',
+                                    caption: IGH_DELIVERY_CAPTION
+                                }, quoteOpts);
+                                if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
+                                    storeCachedMessage(imgSent.key.id, imgSent.message);
+                                }
+                                void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
+                            } else {
+                                console.log(`[FFmpeg Imej] Meningkatkan foto ke 2560px QHD+ dengan penapis Lanczos & CAS...`);
+                                const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
+
+                                sizeKB = (sizeBytes / 1024).toFixed(1);
+                                const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
+
+                                imgSent = await safeSendMessage(sendSock, remoteJid, {
+                                    image: { stream: fs.createReadStream(outputPath) }
+                                }, quoteOpts);
+                                if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
+                                    storeCachedMessage(imgSent.key.id, imgSent.message);
+                                }
+
+                                await sendCachedMessage(sendSock, remoteJid, {
+                                    text:
+                                        `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
+                                        `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
+                                        `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
+                                        `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
+                                        `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
+                                });
+                                void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
+                            }
 
                             if (!isWebJob && msg) {
                                 try {
@@ -1730,7 +1753,7 @@ async function processUserQueue(userKey) {
                         }
                     } else if (mediaType === 'video') {
                         const { sizeMB, videoInputExt } = job;
-                        const targetMode = (job.mode === 'TTHDR' || job.mode === 'TT' || job.mode === 'WASPLIT') ? job.mode : 'WA';
+                        const targetMode = (job.mode === 'IGH' || job.mode === 'TTHDR' || job.mode === 'TT' || job.mode === 'WASPLIT') ? job.mode : 'WA';
                         const fileId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
                         const inputPath = isWebJob ? job.localFilePath : path.join(TEMP_DIR, `input_${fileId}${videoInputExt}`);
                         let outputPath = path.join(TEMP_DIR, `status_clear_60fps_${fileId}.mp4`);
@@ -1757,7 +1780,64 @@ async function processUserQueue(userKey) {
                             const { targetFps, targetBitrate } = getTikTokEncodeSpec(sourceFps);
                             const sendSock = currentSock || activeSock;
 
-                            if (targetMode === 'TTHDR') {
+                            if (targetMode === 'IGH') {
+                                if (durationSec > 61) {
+                                    cleanupStaleTempMedia(15 * 60 * 1000);
+                                    const ighSegSec = 60;
+                                    const totalParts = Math.ceil(durationSec / ighSegSec);
+                                    console.log(`[FFmpeg IGH Split] 1080p Archival Story & Highlights | ${totalParts} bahagian x ${ighSegSec}s | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
+                                    const ighSentMsgs = [];
+
+                                    for (let partIndex = 0; partIndex < totalParts; partIndex++) {
+                                        const startSec = (partIndex * ighSegSec).toFixed(3);
+                                        const clipDur = Math.min(ighSegSec, Math.max(0.5, durationSec - partIndex * ighSegSec)).toFixed(3);
+                                        const partPath = path.join(TEMP_DIR, `ClearStatus_IGH_Part${partIndex + 1}_${Date.now()}.mp4`);
+                                        generatedParts.push(partPath);
+                                        try {
+                                            await transcodeIghVideo(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
+                                            const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                                document: { stream: fs.createReadStream(partPath) },
+                                                mimetype: 'video/mp4',
+                                                fileName: `ClearStatus_IGH_Part${partIndex + 1}.mp4`,
+                                                caption: partIndex === totalParts - 1
+                                                    ? `${IGH_DELIVERY_CAPTION}\n(Bahagian ${partIndex + 1}/${totalParts})`
+                                                    : `✨ *IGH Part ${partIndex + 1}/${totalParts}*`
+                                            }, quoteOpts);
+                                            if (partSent) ighSentMsgs.push(partSent);
+                                            if (partSent && partSent.key && partSent.key.id && partSent.message) {
+                                                storeCachedMessage(partSent.key.id, partSent.message);
+                                            }
+                                        } finally {
+                                            if (fs.existsSync(partPath)) { try { fs.unlinkSync(partPath); } catch {} }
+                                        }
+                                    }
+                                    incrementStat('videosProcessed');
+                                    void deleteMediaMessagesForMe(remoteJid, isWebJob ? ighSentMsgs : [msg, ...ighSentMsgs], 5000);
+                                } else {
+                                    outputPath = path.join(TEMP_DIR, `ClearStatus_IGH_${Date.now()}.mp4`);
+                                    console.log(`[FFmpeg IGH] 1080p Archival Story & Highlights (CRF 18 / 5300k / CAS 0.20) | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
+                                    await transcodeIghVideo(inputPath, outputPath, ffmpegPath, probeInfo, null, null);
+                                    const ighSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
+                                        document: { stream: fs.createReadStream(outputPath) },
+                                        mimetype: 'video/mp4',
+                                        fileName: 'ClearStatus_IGH.mp4',
+                                        caption: IGH_DELIVERY_CAPTION
+                                    }, quoteOpts);
+                                    if (ighSent && ighSent.key && ighSent.key.id && ighSent.message) {
+                                        storeCachedMessage(ighSent.key.id, ighSent.message);
+                                    }
+                                    incrementStat('videosProcessed');
+                                    void deleteMediaMessagesForMe(remoteJid, isWebJob ? [ighSent] : [msg, ighSent], 5000);
+                                }
+
+                                if (!isWebJob && msg) {
+                                    try {
+                                        await (currentSock || sendSock).sendMessage(remoteJid, {
+                                            react: { text: '✅', key: msg.key }
+                                        });
+                                    } catch {}
+                                }
+                            } else if (targetMode === 'TTHDR') {
                                 const hdrFileName = `TikTok_HDR10_${targetFps}fps_${Date.now()}.mp4`;
                                 outputPath = path.join(TEMP_DIR, hdrFileName);
                                 console.log(`[FFmpeg TikTok HDR10+] 1080p${targetFps} 10-bit HEVC hvc1 ${targetBitrate} VBV (+faststart, aresample) | sao=0 | Transfer: ${colorTransfer || 'sdr->smpte2084'} | PreCompressed: ${isPreCompressed} | Durasi: ${durationSec.toFixed(1)}s`);
@@ -2314,7 +2394,159 @@ function getWaBaseSpec(probeOrFps) {
 }
 
 const HIGH_MOTION_UMH_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.10:qcomp=0.80:deblock=-1,-1:chroma_qp_offset=-2:nr=0:open-gop=0';
+const IGH_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.10:qcomp=0.78:deblock=-1,-1:chroma_qp_offset=-2:nr=60:open-gop=0';
+const IGH_DELIVERY_CAPTION = '✨ *Siap IGH (Story & Highlights HD)!* Simpan fail Document ini ke *Gallery / Photos* dahulu sebelum muat naik ke IG Story.';
 const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
+
+function buildIghFilterChain(binPath, isHDR, colorTransfer = '') {
+    const hasCas = checkCasSupport(binPath);
+    const sharpFilter = hasCas ? 'cas=strength=0.20' : 'unsharp=5:5:0.20:5:5:0.0';
+    const filterParts = [];
+
+    if (isHDR) {
+        const hasZscale = checkZscaleSupport(binPath);
+        if (hasZscale) {
+            const inTrc = String(colorTransfer || '').toLowerCase() === 'smpte2084' ? 'smpte2084' : 'arib-std-b67';
+            filterParts.push(`zscale=tin=${inTrc}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`);
+        } else {
+            filterParts.push('colorspace=all=bt709:iall=bt2020:fast=1');
+        }
+    }
+
+    filterParts.push(
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+        'setsar=1',
+        'eq=contrast=1.03:saturation=1.05',
+        sharpFilter,
+        'format=yuv420p'
+    );
+
+    return filterParts.join(',');
+}
+
+async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, startSec = null, clipDur = null) {
+    cleanupStaleTempMedia(15 * 60 * 1000);
+    const srcFps = Number(probeInfo?.fps || 30);
+    const isHDR = !!probeInfo?.isHDR;
+    const videoStreamIndex = (probeInfo?.videoStreamIndex !== undefined && probeInfo?.videoStreamIndex !== null && !isNaN(Number(probeInfo.videoStreamIndex)))
+        ? Number(probeInfo.videoStreamIndex)
+        : 0;
+    const audioStreamIndex = (probeInfo?.audioStreamIndex !== undefined && probeInfo?.audioStreamIndex !== null && !isNaN(Number(probeInfo.audioStreamIndex)))
+        ? Number(probeInfo.audioStreamIndex)
+        : null;
+    const hasAudio = !!(probeInfo?.hasAudio && audioStreamIndex !== null);
+
+    const { exactFpsStr, gop, isHighFps, h264Level } = resolveNativeCadence(srcFps);
+    const vfChain = buildIghFilterChain(binPath, isHDR, probeInfo?.colorTransfer);
+    const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR);
+
+    const buildArgs = (vfStr) => {
+        const a = [
+            '-y',
+            '-ignore_unknown',
+            '-ignore_editlist', '1',
+            '-err_detect', 'ignore_err'
+        ];
+        if (startSec !== null && startSec !== undefined) {
+            a.push('-ss', String(startSec));
+        }
+        a.push('-i', inputPath);
+        if (clipDur !== null && clipDur !== undefined) {
+            a.push('-t', String(clipDur));
+        }
+        a.push('-map', `0:${videoStreamIndex}`);
+        if (hasAudio) {
+            a.push('-map', `0:${audioStreamIndex}`);
+        }
+        a.push(
+            '-map_metadata', '-1',
+            '-sn',
+            '-dn',
+            '-max_muxing_queue_size', '4096',
+            '-video_track_timescale', '120000',
+            '-avoid_negative_ts', 'make_zero',
+            '-vf', vfStr,
+            '-c:v', 'libx264',
+            '-preset', 'faster',
+            '-profile:v', 'high',
+            '-level:v', isHighFps ? '4.2' : '4.1',
+            '-pix_fmt', 'yuv420p',
+            '-r', exactFpsStr,
+            '-fps_mode', 'cfr',
+            '-crf', '18',
+            '-maxrate', '5300k',
+            '-bufsize', '10600k',
+            '-g', String(gop),
+            '-keyint_min', String(gop),
+            '-sc_threshold', '0',
+            '-x264-params', IGH_X264_PARAMS,
+            '-colorspace', 'bt709',
+            '-color_primaries', 'bt709',
+            '-color_trc', 'bt709',
+            '-color_range', 'tv'
+        );
+        if (hasAudio) {
+            a.push(
+                '-af', 'aresample=async=1',
+                '-c:a', 'aac',
+                '-b:a', '160k',
+                '-ac', '2',
+                '-ar', '48000'
+            );
+        } else {
+            a.push('-an');
+        }
+        a.push('-movflags', '+faststart', '-threads', '2', outputPath);
+        return a;
+    };
+
+    await runFfmpegWithIphoneFallback(binPath, buildArgs(vfChain), buildArgs(fallbackVf), outputPath, 360000, 'FFmpeg IGH');
+}
+
+async function enhanceIghPhoto(inputPath, outputPath, binPath) {
+    const maxBytes = Math.floor(1.55 * 1024 * 1024);
+
+    if (sharpLib) {
+        try {
+            const meta = await sharpLib(inputPath).rotate().metadata();
+            const w = Number(meta?.width || 1080);
+            const h = Number(meta?.height || 1080);
+            const resizeOpts = w >= h
+                ? { height: 1080, kernel: sharpLib.kernel.lanczos3, withoutEnlargement: true }
+                : { width: 1080, kernel: sharpLib.kernel.lanczos3, withoutEnlargement: true };
+
+            const buildPipeline = (quality) => sharpLib(inputPath)
+                .rotate()
+                .resize(resizeOpts)
+                .toColorspace('srgb')
+                .modulate({ saturation: 1.04 })
+                .sharpen({ sigma: 0.85, m1: 0.8, m2: 1.5 })
+                .jpeg({ mozjpeg: true, quality, chromaSubsampling: '4:4:4' })
+                .toBuffer();
+
+            let usedQuality = 92;
+            let buf = await buildPipeline(92);
+            if (buf.length > maxBytes) {
+                usedQuality = 87;
+                buf = await buildPipeline(87);
+            }
+            await fs.promises.writeFile(outputPath, buf);
+            incrementStat('photosProcessed');
+            return { sizeBytes: buf.length, usedQuality, engine: 'sharp' };
+        } catch (sharpErr) {
+            console.warn(`[IGH Sharp Fallback -> FFmpeg]: ${sharpErr.message}`);
+        }
+    }
+
+    // Fallback FFmpeg jika sharp tidak tersedia
+    const hasCas = checkCasSupport(binPath);
+    const sharpFilter = hasCas ? 'cas=strength=0.20' : 'unsharp=5:5:0.20:5:5:0.0';
+    const vfChain = `scale='if(gt(iw,ih),-2,min(ih,1080))':'if(gt(iw,ih),min(iw,1080),-2)':flags=lanczos,eq=saturation=1.04,${sharpFilter}`;
+    await runFfmpegOnce(binPath, ['-y', '-i', inputPath, '-vf', vfChain, '-q:v', '2', '-frames:v', '1', outputPath], 60000);
+    const sizeBytes = fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0;
+    incrementStat('photosProcessed');
+    return { sizeBytes, usedQuality: 92, engine: 'ffmpeg' };
+}
 
 function computeWaMasterBitrate(segDurationSec, isHighFps, hasAudio, isSplit = false) {
     const targetMegaBytes = isSplit ? 22.0 : 27.2;
@@ -6530,6 +6762,30 @@ async function startBot() {
                 return true;
             };
 
+            // ---------------------------------------------------------
+            // 1C. MOD RAHSIA TERSEMBUNYI: IGH (IG STORY & HIGHLIGHTS HD)
+            // ---------------------------------------------------------
+            if (cleanText.toLowerCase() === 'igh' || cmd === 'igh' || cmd === '/igh') {
+                if (user) {
+                    user.jid = remoteJid;
+                    if (altJid) user.altJid = altJid;
+                    saveUsers(users);
+                }
+
+                // Trigger 3: Jika ada video panjang menunggu mod, proses terus dalam mod IGH
+                if (startPendingBatchWithMode('IGH')) {
+                    userQueueState.armedSecretMode = null;
+                    continue;
+                }
+
+                // Trigger 2: Pre-arm mod rahsia IGH untuk muat naik seterusnya
+                userQueueState.armedSecretMode = 'IGH';
+                await sendHumanReply(sock, remoteJid, {
+                    text: `🤫 *Mod Rahsia IGH Aktif* — Sila hantar gambar atau video (sebagai *Document*) sekarang untuk kualiti arkib IG Story & Highlights.`
+                }, { quoted: msg });
+                continue;
+            }
+
             if (['mode', '/mode', 'mod', '/mod'].includes(cmd)) {
                 user.awaitingModeChoice = true;
                 user.jid = remoteJid;
@@ -7139,9 +7395,12 @@ async function startBot() {
                 continue;
             }
 
-            const mediaCaptionUpper = (docMsg?.caption || inner.imageMessage?.caption || textContent || '').trim().toUpperCase();
+            const mediaCaptionRaw = (docMsg?.caption || inner.imageMessage?.caption || inner.videoMessage?.caption || textContent || '').trim();
+            const mediaCaptionUpper = mediaCaptionRaw.toUpperCase();
             let explicitCaptionMode = null;
-            if (/\b(WASPLIT|SPLIT)\b/.test(mediaCaptionUpper)) {
+            if (/^IGH(\b|$)/i.test(mediaCaptionRaw)) {
+                explicitCaptionMode = 'IGH';
+            } else if (/\b(WASPLIT|SPLIT)\b/.test(mediaCaptionUpper)) {
                 explicitCaptionMode = 'WASPLIT';
             } else if (/\b(TTHDR|HDR10|HDR)\b/.test(mediaCaptionUpper)) {
                 explicitCaptionMode = 'TTHDR';
@@ -7150,7 +7409,16 @@ async function startBot() {
             } else if (/\b(WA|WHATSAPP)\b/.test(mediaCaptionUpper)) {
                 explicitCaptionMode = 'WA';
             }
-            let effectiveMode = explicitCaptionMode || user?.preferredMode || 'WA';
+            const isIghTriggered = (
+                explicitCaptionMode === 'IGH' ||
+                userQueueState.armedSecretMode === 'IGH' ||
+                userQueueState.activeBatchMode === 'IGH'
+            );
+            if (isIghTriggered && userQueueState.armedSecretMode === 'IGH') {
+                userQueueState.activeBatchMode = 'IGH';
+                userQueueState.armedSecretMode = null;
+            }
+            let effectiveMode = isIghTriggered ? 'IGH' : (explicitCaptionMode || user?.preferredMode || 'WA');
 
             if (effectiveMode === 'TT' || effectiveMode === 'TTHDR') {
                 if (!isSuperAdminSender(msg, senderJid, user)) {
@@ -7181,7 +7449,7 @@ async function startBot() {
                     userKey: userQueueKey,
                     userPhone: user?.phone || phone || null,
                     mediaType: 'photo',
-                    mode: 'PHOTO',
+                    mode: isIghTriggered ? 'IGH' : 'PHOTO',
                     isSuperAdmin,
                     isHeicJob,
                     heicExt,
@@ -7211,7 +7479,7 @@ async function startBot() {
                 const dailyUsageNow = (!isPaidOrAdmin && user) ? ensureDailyFreeUsage(user) : null;
                 const alreadyOverVideoQuota = !!(dailyUsageNow && dailyUsageNow.videos >= 1);
 
-                const resolvedMode = explicitCaptionMode || userQueueState.activeBatchMode || user?.preferredMode || 'WA';
+                const resolvedMode = isIghTriggered ? 'IGH' : (explicitCaptionMode || userQueueState.activeBatchMode || user?.preferredMode || 'WA');
                 const videoJob = {
                     msg,
                     remoteJid,
@@ -7219,7 +7487,7 @@ async function startBot() {
                     userKey: userQueueKey,
                     userPhone: user?.phone || phone || null,
                     mediaType: 'video',
-                    mode: (resolvedMode === 'TTHDR' || resolvedMode === 'TT' || resolvedMode === 'WASPLIT') ? resolvedMode : 'WA',
+                    mode: (resolvedMode === 'IGH' || resolvedMode === 'TTHDR' || resolvedMode === 'TT' || resolvedMode === 'WASPLIT') ? resolvedMode : 'WA',
                     isSuperAdmin,
                     sizeMB,
                     videoInputExt,
