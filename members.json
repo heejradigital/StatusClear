@@ -125,5 +125,12 @@
     "registeredAt": "2026-11-24T00:00:00.000Z",
     "expiresTimestamp": 1798156800000,
     "expiresDateStr": "24/12/2026"
+  },
+  "601135415076": {
+    "name": "Qarmiliya",
+    "target": "601135415076",
+    "registeredAt": "2026-11-29T14:42:00.000Z",
+    "expiresTimestamp": 1798555320000,
+    "expiresDateStr": "29/12/2026"
   }
 }
