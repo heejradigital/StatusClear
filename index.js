@@ -2178,6 +2178,8 @@ async function probeVideo(filePath, binPath) {
             let audioCodec = '';
             let audioChannels = 0;
             let audioSampleRate = 0;
+            let videoStartTime = 0;
+            let audioStartTime = 0;
             let isUltraWide = false;
 
             if (!err && stdout) {
@@ -2270,12 +2272,17 @@ async function probeVideo(filePath, binPath) {
                         is10BitOrProRes = true;
                     }
 
+                    const parsedVStart = Number(vStream?.start_time);
+                    if (!isNaN(parsedVStart)) videoStartTime = parsedVStart;
+
                     if (aStream && aStream.index !== undefined && aStream.index !== null && !isNaN(Number(aStream.index))) {
                         hasAudio = true;
                         audioStreamIndex = Number(aStream.index);
                         audioCodec = String(aStream.codec_name || '').toLowerCase();
                         audioChannels = Number(aStream.channels || 0);
                         audioSampleRate = Number(aStream.sample_rate || 0);
+                        const parsedAStart = Number(aStream.start_time);
+                        if (!isNaN(parsedAStart)) audioStartTime = parsedAStart;
                     }
                 } catch (e) {
                     console.error('[Ralat Parse FFprobe]:', e);
@@ -2317,6 +2324,8 @@ async function probeVideo(filePath, binPath) {
                 audioCodec,
                 audioChannels,
                 audioSampleRate,
+                videoStartTime,
+                audioStartTime,
                 canCopyWaAudio
             });
         });
@@ -2393,10 +2402,9 @@ function getWaBaseSpec(probeOrFps) {
     };
 }
 
-const X264_PARAMS_60FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.05:qcomp=0.80:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
-const X264_PARAMS_30FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=2:b-pyramid=normal:ref=3:rc-lookahead=25:aq-mode=3:aq-strength=1.05:qcomp=0.80:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
-function getSmoothX264Params(isHighFps) {
-    return isHighFps ? X264_PARAMS_60FPS : X264_PARAMS_30FPS;
+const INSTANT_START_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=3:rc-lookahead=20:aq-mode=3:aq-strength=1.05:qcomp=0.80:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
+function getSmoothX264Params() {
+    return INSTANT_START_X264_PARAMS;
 }
 function getSourceShortSide(probeInfo) {
     return Number(probeInfo?.shortSide || Math.min(probeInfo?.width || 1080, probeInfo?.height || 1920));
@@ -2423,7 +2431,8 @@ function buildIghFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 
             'setsar=1',
             'hqdn3d=0.4:0.6:1.0:1.5',
             'eq=contrast=1.02:saturation=1.04',
-            'format=yuv420p'
+            'format=yuv420p',
+            'setpts=PTS-STARTPTS'
         );
     } else {
         const hasCas = checkCasSupport(binPath);
@@ -2433,7 +2442,8 @@ function buildIghFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 
             'setsar=1',
             'eq=contrast=1.03:saturation=1.05',
             sharpFilter,
-            'format=yuv420p'
+            'format=yuv420p',
+            'setpts=PTS-STARTPTS'
         );
     }
 
@@ -2463,7 +2473,6 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
         const a = [
             '-y',
             '-ignore_unknown',
-            '-ignore_editlist', '1',
             '-err_detect', 'ignore_err'
         ];
         if (startSec !== null && startSec !== undefined) {
@@ -2498,6 +2507,7 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
             '-g', String(gop),
             '-keyint_min', String(gop),
             '-sc_threshold', '0',
+            '-force_key_frames', 'expr:gte(t,0)',
             '-x264-params', x264Params,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2506,7 +2516,7 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
         );
         if (hasAudio) {
             a.push(
-                '-af', 'aresample=async=1',
+                '-af', 'aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS',
                 '-c:a', 'aac',
                 '-b:a', '160k',
                 '-ac', '2',
@@ -2515,7 +2525,7 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
         } else {
             a.push('-an');
         }
-        a.push('-movflags', '+faststart', '-threads', '2', outputPath);
+        a.push('-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart', '-threads', '2', outputPath);
         return a;
     };
 
@@ -2587,6 +2597,8 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo, targetShortSide = 1080)
         const srcFps = Number(probeInfo.fps || 30);
         const hasAudio = !!probeInfo.hasAudio;
         const audioCodec = String(probeInfo.audioCodec || '').toLowerCase();
+        const vStart = Number(probeInfo.videoStartTime || 0);
+        const aStart = hasAudio ? Number(probeInfo.audioStartTime || 0) : 0;
 
         return (
             videoCodec === 'h264' &&
@@ -2596,6 +2608,9 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo, targetShortSide = 1080)
             shortSide <= 1080 &&
             shortSide <= targetShortSide &&
             srcFps <= 65 &&
+            Math.abs(vStart) <= 0.02 &&
+            Math.abs(aStart) <= 0.02 &&
+            Math.abs(vStart - aStart) <= 0.015 &&
             (!hasAudio || audioCodec === 'aac')
         );
     } catch {
@@ -2622,7 +2637,8 @@ function buildWaFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 1
             'setsar=1',
             'hqdn3d=0.4:0.6:1.0:1.5',
             'eq=contrast=1.02:saturation=1.04',
-            'format=yuv420p'
+            'format=yuv420p',
+            'setpts=PTS-STARTPTS'
         );
     } else {
         const hasCas = checkCasSupport(binPath);
@@ -2632,7 +2648,8 @@ function buildWaFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 1
             'setsar=1',
             'eq=contrast=1.02:saturation=1.03',
             sharpFilter,
-            'format=yuv420p'
+            'format=yuv420p',
+            'setpts=PTS-STARTPTS'
         );
     }
 
@@ -2651,7 +2668,7 @@ function buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, useEqFallback = fa
     if (isHDR && useEqFallback) {
         parts.push('eq=contrast=1.06:saturation=1.12');
     }
-    parts.push('format=yuv420p');
+    parts.push('format=yuv420p', 'setpts=PTS-STARTPTS');
     return parts.join(',');
 }
 
@@ -2744,12 +2761,12 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             const remuxArgs = [
                 '-y',
                 '-ignore_unknown',
-                '-ignore_editlist', '1',
+                '-err_detect', 'ignore_err',
                 '-i', inputPath,
                 '-map', `0:${videoStreamIndex}`,
                 ...(hasAudio ? ['-map', `0:${audioStreamIndex}`] : ['-an']),
                 '-c', 'copy',
-                '-movflags', '+faststart',
+                '-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart',
                 outputPath
             ];
             await runFfmpegOnce(binPath, remuxArgs, 120000);
@@ -2780,7 +2797,6 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
         const a = [
             '-y',
             '-ignore_unknown',
-            '-ignore_editlist', '1',
             '-err_detect', 'ignore_err',
             '-i', inputPath,
             '-map', `0:${videoStreamIndex}`
@@ -2809,6 +2825,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             '-g', String(gop),
             '-keyint_min', String(gop),
             '-sc_threshold', '0',
+            '-force_key_frames', 'expr:gte(t,0)',
             '-x264-params', x264Params,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2818,7 +2835,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
 
         if (hasAudio) {
             a.push(
-                '-af', 'aresample=async=1',
+                '-af', 'aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS',
                 '-c:a', 'aac',
                 '-b:a', '160k',
                 '-ac', '2',
@@ -2828,7 +2845,7 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
             a.push('-an');
         }
 
-        a.push('-movflags', '+faststart', '-threads', '2', outputPath);
+        a.push('-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart', '-threads', '2', outputPath);
         return a;
     };
 
@@ -2869,7 +2886,6 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
         const a = [
             '-y',
             '-ignore_unknown',
-            '-ignore_editlist', '1',
             '-err_detect', 'ignore_err',
             '-ss', String(startSec),
             '-i', inputPath,
@@ -2900,6 +2916,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             '-g', String(gop),
             '-keyint_min', String(gop),
             '-sc_threshold', '0',
+            '-force_key_frames', 'expr:gte(t,0)',
             '-x264-params', x264Params,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -2909,7 +2926,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
 
         if (hasAudio) {
             a.push(
-                '-af', 'aresample=async=1',
+                '-af', 'aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS',
                 '-c:a', 'aac',
                 '-b:a', '160k',
                 '-ac', '2',
@@ -2919,7 +2936,7 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
             a.push('-an');
         }
 
-        a.push('-movflags', '+faststart', '-threads', '2', partPath);
+        a.push('-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart', '-threads', '2', partPath);
         return a;
     };
 
@@ -2972,12 +2989,12 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             const remuxArgs = [
                 '-y',
                 '-ignore_unknown',
-                '-ignore_editlist', '1',
+                '-err_detect', 'ignore_err',
                 '-i', inputPath,
                 '-map', `0:${videoStreamIndex}`,
                 ...(hasValidAudio ? ['-map', `0:${Number(audioStreamIndex)}`] : ['-an']),
                 '-c', 'copy',
-                '-movflags', '+faststart',
+                '-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart',
                 outputPath
             ];
             await runFfmpegOnce(binPath, remuxArgs, 120000);
@@ -3000,7 +3017,6 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         const a = [
             '-y',
             '-ignore_unknown',
-            '-ignore_editlist', '1',
             '-err_detect', 'ignore_err',
             '-i', inputPath
         ];
@@ -3032,6 +3048,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
             '-g', String(gop),
             '-keyint_min', String(gop),
             '-sc_threshold', '0',
+            '-force_key_frames', 'expr:gte(t,0)',
             '-x264-params', x264Params,
             '-colorspace', 'bt709',
             '-color_primaries', 'bt709',
@@ -3040,7 +3057,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         );
         if (hasValidAudio) {
             a.push(
-                '-af', 'aresample=async=1',
+                '-af', 'aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS',
                 '-c:a', 'aac',
                 '-b:a', '160k',
                 '-ac', '2',
@@ -3049,7 +3066,7 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         } else {
             a.push('-an');
         }
-        a.push('-max_muxing_queue_size', '4096', '-movflags', '+faststart', '-threads', '2', outputPath);
+        a.push('-max_muxing_queue_size', '4096', '-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart', '-threads', '2', outputPath);
         return a;
     };
 
@@ -3078,11 +3095,12 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         srcShortSide >= 1800 ? 'hqdn3d=0.4:0.6:1.0:1.5' : sharpFilter
     ];
     if (isNativeHdr) {
-        filterParts.push('format=yuv420p10le');
+        filterParts.push('format=yuv420p10le', 'setpts=PTS-STARTPTS');
     } else {
         filterParts.push(
             'zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=300',
-            'format=yuv420p10le'
+            'format=yuv420p10le',
+            'setpts=PTS-STARTPTS'
         );
     }
 
@@ -3090,7 +3108,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const fallbackVf = [
         "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
         'setsar=1',
-        'format=yuv420p10le'
+        'format=yuv420p10le',
+        'setpts=PTS-STARTPTS'
     ].join(',');
     const x265Params = `sao=0:open-gop=0:aq-mode=3:aq-strength=1.15:qcomp=0.80:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
 
@@ -3098,7 +3117,6 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         const a = [
             '-y',
             '-ignore_unknown',
-            '-ignore_editlist', '1',
             '-err_detect', 'ignore_err',
             '-i', inputPath
         ];
@@ -3131,6 +3149,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-g', String(gop),
             '-keyint_min', String(gop),
             '-sc_threshold', '0',
+            '-force_key_frames', 'expr:gte(t,0)',
             '-x265-params', x265Params,
             '-colorspace', 'bt2020nc',
             '-color_primaries', 'bt2020',
@@ -3139,7 +3158,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         );
         if (hasValidAudio) {
             a.push(
-                '-af', 'aresample=async=1',
+                '-af', 'aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS',
                 '-c:a', 'aac',
                 '-b:a', '160k',
                 '-ac', '2',
@@ -3148,7 +3167,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         } else {
             a.push('-an');
         }
-        a.push('-max_muxing_queue_size', '4096', '-movflags', '+faststart', '-threads', '2', outputPath);
+        a.push('-max_muxing_queue_size', '4096', '-muxdelay', '0', '-muxpreload', '0', '-movflags', '+faststart', '-threads', '2', outputPath);
         return a;
     };
 
