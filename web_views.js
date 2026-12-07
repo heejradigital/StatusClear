@@ -2681,6 +2681,15 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
             cls: ''
           });
         });
+        (data.referralLogs || []).slice(0, 4).forEach((r) => {
+          const isOk = r.status === 'success';
+          feedItems.push({
+            title: 'REF ' + (r.normalizedCode || r.rawInput || '-') + ' • ' + (r.resolvedPhone || '-'),
+            sub: (r.reason || r.status || '-') + ' • ' + (r.timestamp ? new Date(r.timestamp).toLocaleString('ms-MY') : '-'),
+            badge: isOk ? 'REF OK' : String(r.status || 'REF').toUpperCase(),
+            cls: isOk ? '' : 'muted'
+          });
+        });
         (data.recentUploads || []).slice(0, 4).forEach((u) => {
           feedItems.push({
             title: (u.phone || '-') + ' • ' + String(u.mediaType || '').toUpperCase(),

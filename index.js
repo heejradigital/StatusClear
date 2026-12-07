@@ -382,9 +382,28 @@ function generateReferralCode(rawName, existingUsers = {}) {
     return code;
 }
 
+function sanitizeIncomingText(rawText) {
+    if (!rawText) return '';
+    return String(rawText)
+        .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+        .replace(/\u00A0/g, ' ')
+        .trim();
+}
+
+function extractReferralCodeCandidate(rawText) {
+    const clean = sanitizeIncomingText(rawText);
+    if (!clean) return '';
+    const explicitMatch = clean.match(/^\/?(?:ref|referral|referal|kod(?:\s*(?:ref|referral|referal))?|code(?:\s*(?:ref|referral|referal))?)\s*[:=\-]?\s*([A-Za-z0-9][A-Za-z0-9_\-\s]{1,24})/i);
+    if (explicitMatch && explicitMatch[1]) {
+        return explicitMatch[1].trim().toUpperCase().replace(/[^A-Z0-9\-]/g, '');
+    }
+    const standalone = clean.toUpperCase().replace(/[^A-Z0-9\-]/g, '');
+    return standalone;
+}
+
 function findReferrerByMessage(users, rawText) {
     if (!users || !rawText) return null;
-    const text = String(rawText).trim();
+    const text = sanitizeIncomingText(rawText);
     if (!text) return null;
 
     const refMap = new Map();
@@ -406,15 +425,22 @@ function findReferrerByMessage(users, rawText) {
     }
 
     const candidates = [];
-    // 1. Keseluruhan mesej dibersihkan daripada simbol/jarak (cth: "*FARIS166*", "FARIS 166", "FARIS166.")
+    // 0. Kod eksplisit daripada format REF/REFERRAL/KOD/CODE dengan pemisah ruang, ':', atau '='
+    const explicitCand = extractReferralCodeCandidate(text).replace(/[^A-Z0-9]/g, '');
+    if (explicitCand && explicitCand.length >= 3) {
+        if (refMap.has(explicitCand)) return refMap.get(explicitCand);
+        candidates.push(explicitCand);
+    }
+
+    // 1. Keseluruhan mesej dibersihkan daripada simbol/jarak (cth: "*FARIS166*", "FARIS 166", "CS-1234")
     const fullClean = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (fullClean) {
         if (refMap.has(fullClean)) return refMap.get(fullClean);
         candidates.push(fullClean);
     }
 
-    // 2. Setiap token perkataan dibersihkan (cth: "kod referal FARIS166", "guna kod: *FARIS166*")
-    const rawTokens = text.split(/[\s,;|/\\()\[\]{}"'`]+/).filter(Boolean);
+    // 2. Setiap token perkataan dibersihkan (cth: "kod referal: FARIS166", "ref=ALIF123")
+    const rawTokens = text.split(/[\s,;|/\\()\[\]{}"'`:=]+/).filter(Boolean);
     const cleanTokens = rawTokens.map(t => t.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean);
     for (const tok of cleanTokens) {
         if (tok.length >= 3) {
@@ -449,6 +475,45 @@ function findReferrerByMessage(users, rawText) {
     }
 
     return null;
+}
+
+const REFERRAL_LOGS_FILE = path.join(DATA_DIR, 'referral_logs.json');
+function loadReferralLogs() {
+    try {
+        if (!fs.existsSync(REFERRAL_LOGS_FILE)) return [];
+        const raw = fs.readFileSync(REFERRAL_LOGS_FILE, 'utf8');
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function recordReferralAttempt({ rawJid = '', resolvedPhone = '', rawInput = '', normalizedCode = '', status = 'invalid_code', reason = '' }) {
+    const entry = {
+        timestamp: new Date().toISOString(),
+        rawJid: String(rawJid || ''),
+        resolvedPhone: String(resolvedPhone || ''),
+        rawInput: String(rawInput || '').slice(0, 120),
+        normalizedCode: String(normalizedCode || '').slice(0, 32),
+        status: String(status || 'invalid_code'),
+        reason: String(reason || '').slice(0, 180)
+    };
+    console.log(
+        `[REFERRAL] status=${entry.status} | phone=${entry.resolvedPhone || '-'} | jid=${entry.rawJid || '-'} | code=${entry.normalizedCode || '-'} | input="${entry.rawInput}" | reason=${entry.reason}`
+    );
+    try {
+        const logs = loadReferralLogs();
+        logs.unshift(entry);
+        if (logs.length > 200) logs.length = 200;
+        const tmpFile = `${REFERRAL_LOGS_FILE}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(logs, null, 2));
+        fs.renameSync(tmpFile, REFERRAL_LOGS_FILE);
+    } catch (err) {
+        console.error('[REFERRAL LOG ERROR]:', err.message);
+    }
+    try { notifyAdminStream('referral'); } catch {}
+    return entry;
 }
 
 function normalizeIdentifier(input) {
@@ -5644,6 +5709,7 @@ function ensureHttpServer() {
             users: formattedUsers,
             recentUploads: recentUploads.slice(0, 50),
             transactions: mergedTransactions.slice(0, 50),
+            referralLogs: loadReferralLogs().slice(0, 50),
             system: {
                 botConnected,
                 botStatus: waConnectionState.status,
@@ -6152,12 +6218,33 @@ async function startBot() {
                 }
             }
 
-            // Normalisasi Konsisten Identiti Pengirim (@lid & @s.whatsapp.net)
-            const rawJid = msg.key.remoteJidAlt || msg.key.remoteJid || '';
-            const phone = rawJid.split('@')[0].replace(/\D/g, '');
+            // Normalisasi Konsisten Identiti Pengirim (@lid -> kanonik 601... via Alt JID & Baileys lidMapping)
+            let resolvedPnJid = msg.key.remoteJidAlt || msg.key.participantAlt || altJid || '';
+            if ((!resolvedPnJid || resolvedPnJid.endsWith('@lid')) && remoteJid.endsWith('@lid')) {
+                try {
+                    const lidMapper = sock.signalRepository?.lidMapping;
+                    if (lidMapper && typeof lidMapper.getPNForLID === 'function') {
+                        const mappedPn = await lidMapper.getPNForLID(remoteJid);
+                        if (mappedPn) {
+                            resolvedPnJid = String(mappedPn);
+                        }
+                    }
+                } catch {}
+            }
+            const rawJid = resolvedPnJid || remoteJid || '';
+            const rawDigits = rawJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+            const phone = rawDigits ? normalizeIdentifier(rawDigits) : '';
 
             const users = loadUsers();
-            let user = findUserRecord(users, remoteJid, altJid) || users[phone];
+            let user = (phone && users[phone]) || findUserRecord(users, remoteJid, resolvedPnJid || altJid) || users[phone];
+            if (user && remoteJid.endsWith('@lid')) {
+                const cleanLid = normalizeIdentifier(remoteJid.split('@')[0].split(':')[0]);
+                if (cleanLid && (!user.lid || users[cleanLid] !== user)) {
+                    user.lid = cleanLid;
+                    users[cleanLid] = user;
+                    saveUsers(users);
+                }
+            }
 
             // Jika mesej datang dari LID yang belum dikenali (atau baru terrekod sebagai NEW)
             if ((!user || !hasAnyAccess(user, false)) && remoteJid.endsWith('@lid')) {
@@ -6262,7 +6349,7 @@ async function startBot() {
             const ttActive = hasTtAccess(user, isSuperAdmin);
             const isActive = waActive || ttActive;
 
-            const textContent = (inner.conversation || inner.extendedTextMessage?.text || '').trim();
+            const textContent = sanitizeIncomingText(inner.conversation || inner.extendedTextMessage?.text || '');
             const textParts = textContent.split(/\s+/);
             const rawCmd = textParts[0].toLowerCase();
             const cmd = rawCmd.startsWith('/') ? rawCmd.slice(1) : rawCmd;
@@ -7159,50 +7246,159 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 3. PENEBUSAN KOD REFERRAL OLEH PENGGUNA
+            // 3. PENEBUSAN KOD REFERRAL OLEH PENGGUNA (BAHARU & BERDAFTAR)
             // ---------------------------------------------------------
             const matchedReferrer = findReferrerByMessage(users, textContent);
+            const extractedRefCode = extractReferralCodeCandidate(textContent);
             const isExplicitRefAttempt = !matchedReferrer && (
                 ['ref', 'referral', 'referal'].includes(cmd) ||
-                /^(\/?(ref|referral|referal|kod\s*(ref|referral|referal)?|code\s*(ref|referral|referal)?))[:\s\-]+/i.test(textContent)
+                /^\/?(?:ref|referral|referal|kod(?:\s*(?:ref|referral|referal))?|code(?:\s*(?:ref|referral|referal))?)\s*[:=\-\s]+/i.test(textContent) ||
+                /^(?:CS|REF)[\-][A-Z0-9]{3,12}$/i.test(extractedRefCode)
             );
             if (isExplicitRefAttempt) {
+                recordReferralAttempt({
+                    rawJid: remoteJid,
+                    resolvedPhone: user?.phone || phone,
+                    rawInput: textContent,
+                    normalizedCode: extractedRefCode,
+                    status: 'invalid_code',
+                    reason: 'Referral code not found in database'
+                });
                 await sendHumanReply(sock, remoteJid, {
                     text:
-                        `Maaf, kod referral yang anda masukkan tidak ditemui dalam sistem.\n\n` +
-                        `• Sila semak semula ejaan kod referral dengan rakan anda dan hantar kod sahaja (contoh: *ALIF123*).\n` +
+                        `Maaf, kod referral *${extractedRefCode || textContent}* tidak ditemui atau tidak sah.\n\n` +
+                        `• Sila semak semula ejaan kod referral dengan rakan anda dan hantar kod sahaja (contoh: *ALIF123* atau *REF ALIF123*).\n` +
                         `• Atau balas *subs* untuk terus dapatkan pautan pembayaran *RM11.99 / 30 Hari*.`
                 }, { quoted: msg });
                 continue;
             }
             if (matchedReferrer) {
-                if (user && (user.phone === matchedReferrer.phone || (user.refCode && user.refCode.toUpperCase() === matchedReferrer.refCode.toUpperCase()))) {
+                const userCanonicalPhone = user?.phone || phone;
+                if (user && (userCanonicalPhone === matchedReferrer.phone || (user.refCode && user.refCode.toUpperCase() === matchedReferrer.refCode.toUpperCase()))) {
+                    recordReferralAttempt({
+                        rawJid: remoteJid,
+                        resolvedPhone: userCanonicalPhone,
+                        rawInput: textContent,
+                        normalizedCode: matchedReferrer.refCode,
+                        status: 'self_referral',
+                        reason: 'User attempted to redeem own referral code'
+                    });
                     await sendHumanReply(sock, remoteJid, {
                         text: "Ralat: Anda tidak boleh menggunakan kod referral peribadi anda sendiri."
                     }, { quoted: msg });
                     continue;
                 }
 
-                if (isActive) {
+                if (user && user.referredBy) {
+                    const existingCode = user.referredByCode || user.referredBy;
+                    recordReferralAttempt({
+                        rawJid: remoteJid,
+                        resolvedPhone: userCanonicalPhone,
+                        rawInput: textContent,
+                        normalizedCode: matchedReferrer.refCode,
+                        status: 'already_redeemed',
+                        reason: `Already redeemed code ${existingCode}`
+                    });
                     await sendHumanReply(sock, remoteJid, {
-                        text: `Akaun anda sudah berstatus active. Kod referral hanya sah untuk pendaftaran baharu atau pembaharuan langganan yang telah tamat.`
+                        text:
+                            `Makluman: Akaun anda telah menggunakan kod referral *${existingCode}* sebelum ini. Setiap akaun hanya layak menebus satu kod referral sahaja.` +
+                            (!isActive ? `\n\nBalas *subs* untuk terus dapatkan pautan pembayaran *RM11.99 / 30 Hari*.` : '')
                     }, { quoted: msg });
                     continue;
                 }
 
                 user.referredBy = matchedReferrer.phone;
                 user.referredByCode = matchedReferrer.refCode;
-                user.status = 'WAITING';
+                user.referredAt = new Date().toISOString();
                 user.jid = remoteJid;
                 if (altJid) user.altJid = altJid;
+                if (remoteJid.endsWith('@lid')) {
+                    const cleanLid = normalizeIdentifier(remoteJid.split('@')[0].split(':')[0]);
+                    if (cleanLid) {
+                        user.lid = cleanLid;
+                        users[cleanLid] = user;
+                    }
+                }
+                users[user.phone] = user;
+
+                const refJid = matchedReferrer.jid || matchedReferrer.altJid || (matchedReferrer.phone && matchedReferrer.phone.includes('@') ? matchedReferrer.phone : `${matchedReferrer.phone}@s.whatsapp.net`);
+                const friendName = msg.pushName || user.name || userCanonicalPhone;
+
+                if (isActive) {
+                    // Pengguna sudah berdaftar & aktif tetapi belum pernah menebus kod referral -> rekod & kreditkan terus kepada penaja
+                    if (!user.referralCredited) {
+                        user.referralCredited = true;
+                        normalizeUserTiers(matchedReferrer);
+                        matchedReferrer.paidReferrals = (matchedReferrer.paidReferrals || 0) + 1;
+                        matchedReferrer.totalPaidReferrals = (matchedReferrer.totalPaidReferrals || 0) + 1;
+
+                        let sponsorMsg = '';
+                        if (matchedReferrer.paidReferrals >= 3) {
+                            matchedReferrer.paidReferrals -= 3;
+                            const refNow = Date.now();
+                            const bonusMs = 30 * 24 * 60 * 60 * 1000;
+                            const baseWa = (matchedReferrer.waExpiredAt && matchedReferrer.waExpiredAt > refNow) ? matchedReferrer.waExpiredAt : refNow;
+                            matchedReferrer.waExpiredAt = baseWa + bonusMs;
+                            normalizeUserTiers(matchedReferrer);
+                            matchedReferrer.status = 'ACTIVE';
+                            const newRefExpStr = new Date(matchedReferrer.waExpiredAt).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                            sponsorMsg =
+                                `🎉 *TAHNIAH! GANJARAN 30 HARI PERCUMA DITERIMA*\n\n` +
+                                `Hai *${matchedReferrer.name}*, rakan anda *${friendName}* telah melengkapkan *3/3 referral* menggunakan kod *${matchedReferrer.refCode}*!\n\n` +
+                                `Langganan anda telah dilanjutkan *+30 hari percuma* sehingga *${newRefExpStr}*.`;
+                        } else {
+                            const rem = Math.max(1, 3 - matchedReferrer.paidReferrals);
+                            sponsorMsg =
+                                `✓ *KEMAJUAN REFERRAL (${matchedReferrer.paidReferrals}/3)*\n\n` +
+                                `Hai *${matchedReferrer.name}*, rakan anda *${friendName}* telah melanggan menggunakan kod referral anda (*${matchedReferrer.refCode}*).\n\n` +
+                                `Lagi *${rem} orang* rakan untuk menerima ganjaran *30 hari percuma*!`;
+                        }
+
+                        users[matchedReferrer.phone] = matchedReferrer;
+                        if (matchedReferrer.lid) users[matchedReferrer.lid] = matchedReferrer;
+                        if (refJid && !String(matchedReferrer.phone).startsWith('tg_')) {
+                            try {
+                                await sendHumanReply(sock, refJid, { text: sponsorMsg });
+                            } catch {}
+                        }
+                    }
+
+                    saveUsers(users);
+                    recordReferralAttempt({
+                        rawJid: remoteJid,
+                        resolvedPhone: userCanonicalPhone,
+                        rawInput: textContent,
+                        normalizedCode: matchedReferrer.refCode,
+                        status: 'success',
+                        reason: 'Redeemed and credited for registered active user'
+                    });
+
+                    await sendHumanReply(sock, remoteJid, {
+                        text:
+                            `✓ *KOD REFERRAL BERJAYA DISAHKAN*\n\n` +
+                            `Tahniah! Kod referral *${matchedReferrer.refCode}* daripada *${matchedReferrer.name}* telah berjaya dipautkan ke akaun anda dan ganjaran penaja telah dikreditkan.\n\n` +
+                            `Anda boleh terus menghantar video atau gambar anda sebagai *Document* seperti biasa.`
+                    }, { quoted: msg });
+                    continue;
+                }
+
+                user.status = 'WAITING';
                 saveUsers(users);
+                recordReferralAttempt({
+                    rawJid: remoteJid,
+                    resolvedPhone: userCanonicalPhone,
+                    rawInput: textContent,
+                    normalizedCode: matchedReferrer.refCode,
+                    status: 'success',
+                    reason: 'Redeemed for non-active registered/new user; generating CHIP checkout'
+                });
 
                 let refCheckoutBlock = `${PACKAGE_TEMPLATE}`;
                 try {
                     const chipRes = await createChipCheckout({
-                        userKey: phone,
-                        phone: phone,
-                        formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
+                        userKey: userCanonicalPhone,
+                        phone: userCanonicalPhone,
+                        formattedName: formatTitleCaseName(msg.pushName || user?.name, userCanonicalPhone),
                         planType: 'WA',
                         planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
@@ -7233,17 +7429,15 @@ async function startBot() {
                 await sendHumanReply(sock, remoteJid, { text: confirmCaption }, { quoted: msg });
 
                 // Notifikasi Automatik ke Penaja bahawa kod telah ditebus oleh rakan
-                const refJid = matchedReferrer.jid || matchedReferrer.altJid || (matchedReferrer.phone && matchedReferrer.phone.includes('@') ? matchedReferrer.phone : `${matchedReferrer.phone}@s.whatsapp.net`);
-                const friendName = msg.pushName || user.name || phone;
                 if (refJid && !String(matchedReferrer.phone).startsWith('tg_')) {
                     try {
                         await sendHumanReply(sock, refJid, {
                             text:
                                 `✓ *KOD REFERRAL ANDA DIGUNAKAN*\n\n` +
-                                `Hai *${matchedReferrer.name}*, rakan anda *${friendName}* (${phone}) baru sahaja memasukkan kod referral anda (*${matchedReferrer.refCode}*).\n\n` +
+                                `Hai *${matchedReferrer.name}*, rakan anda *${friendName}* (${userCanonicalPhone}) baru sahaja memasukkan kod referral anda (*${matchedReferrer.refCode}*).\n\n` +
                                 `Status: Rakan anda sedang membuat pembayaran langganan. Anda akan dimaklumkan sebaik sahaja pembayaran mereka selesai.`
                         });
-                        console.log(`[REFERRAL NOTI] Penaja ${matchedReferrer.phone} diberitahu tentang ${phone} menggunakan kod.`);
+                        console.log(`[REFERRAL NOTI] Penaja ${matchedReferrer.phone} diberitahu tentang ${userCanonicalPhone} menggunakan kod.`);
                     } catch (notiErr) {
                         console.error(`[REFERRAL NOTI] Gagal hantar notifikasi ke penaja:`, notiErr.message);
                     }
