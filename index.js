@@ -2492,7 +2492,7 @@ function buildIghFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 
 
     if (srcShortSide >= 1800) {
         filterParts.push(
-            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=bicubic",
             'setsar=1',
             'hqdn3d=0.4:0.6:1.0:1.5',
             'eq=contrast=1.02:saturation=1.04',
@@ -2503,7 +2503,7 @@ function buildIghFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 
         const hasCas = checkCasSupport(binPath);
         const sharpFilter = hasCas ? 'cas=strength=0.20' : 'unsharp=5:5:0.20:5:5:0.0';
         filterParts.push(
-            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+            "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=bicubic",
             'setsar=1',
             'eq=contrast=1.03:saturation=1.05',
             sharpFilter,
@@ -2705,7 +2705,7 @@ function buildWaFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 1
 
     if (srcShortSide >= 1800) {
         filterParts.push(
-            `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=lanczos`,
+            `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=bicubic`,
             'setsar=1',
             'hqdn3d=0.4:0.6:1.0:1.5',
             'eq=contrast=1.02:saturation=1.04',
@@ -2716,7 +2716,7 @@ function buildWaFilterChain(binPath, isHDR, colorTransfer = '', srcShortSide = 1
         const hasCas = checkCasSupport(binPath);
         const sharpFilter = hasCas ? 'cas=strength=0.15' : 'unsharp=5:5:0.15:5:5:0.0';
         filterParts.push(
-            `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=lanczos`,
+            `scale='if(gt(iw,ih),-2,${targetShortSide})':'if(gt(iw,ih),${targetShortSide},-2)':flags=bicubic`,
             'setsar=1',
             'eq=contrast=1.02:saturation=1.03',
             sharpFilter,
@@ -2734,7 +2734,7 @@ function buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, useEqFallback = fa
         parts.push('colorspace=all=bt709:iall=bt2020:fast=1');
     }
     parts.push(
-        `scale='if(gt(iw,ih),-2,${effectiveShortSide})':'if(gt(iw,ih),${effectiveShortSide},-2)':flags=lanczos`,
+        `scale='if(gt(iw,ih),-2,${effectiveShortSide})':'if(gt(iw,ih),${effectiveShortSide},-2)':flags=bicubic`,
         'setsar=1'
     );
     if (isHDR && useEqFallback) {
@@ -3159,7 +3159,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const hasValidAudio = audioStreamIndex !== null && audioStreamIndex !== undefined && !isNaN(Number(audioStreamIndex));
 
     const filterParts = [
-        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=bicubic",
         'setsar=1',
         srcShortSide >= 1800 ? 'hqdn3d=0.4:0.6:1.0:1.5' : sharpFilter
     ];
@@ -3175,7 +3175,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
 
     const vfChain = filterParts.join(',');
     const fallbackVf = [
-        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=lanczos",
+        "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)':flags=bicubic",
         'setsar=1',
         'format=yuv420p10le',
         'setpts=PTS-STARTPTS'
