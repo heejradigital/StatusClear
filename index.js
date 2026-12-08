@@ -2467,13 +2467,19 @@ function getWaBaseSpec(probeOrFps) {
     };
 }
 
-const X264_PARAMS_60FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=1:rc-lookahead=20:aq-mode=3:aq-strength=1.05:qcomp=0.78:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
-const X264_PARAMS_30FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=2:rc-lookahead=20:aq-mode=3:aq-strength=1.05:qcomp=0.78:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
+const X264_PARAMS_60FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=1:rc-lookahead=20:vbv-init=0.9:aq-mode=3:aq-strength=1.05:qcomp=0.78:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
+const X264_PARAMS_30FPS = 'me=umh:subme=7:merange=24:trellis=1:bf=0:ref=2:rc-lookahead=20:vbv-init=0.9:aq-mode=3:aq-strength=1.05:qcomp=0.78:deblock=0,0:chroma_qp_offset=-2:nr=0:open-gop=0';
 function getSmoothX264Params(isHighFps) {
     return isHighFps ? X264_PARAMS_60FPS : X264_PARAMS_30FPS;
 }
 function getSourceShortSide(probeInfo) {
     return Number(probeInfo?.shortSide || Math.min(probeInfo?.width || 1080, probeInfo?.height || 1920));
+}
+function getSyncStartSec(probeInfo) {
+    const vStart = Math.max(0, Number(probeInfo?.videoStartTime || 0));
+    const aStart = probeInfo?.hasAudio ? Math.max(0, Number(probeInfo?.audioStartTime || 0)) : 0;
+    const syncStartSec = Math.max(vStart, aStart);
+    return (syncStartSec > 0.005 && syncStartSec < 1.0) ? syncStartSec : 0;
 }
 const IGH_DELIVERY_CAPTION = '✨ *Siap IGH (Story & Highlights HD)!* Simpan fail Document ini ke *Gallery / Photos* dahulu sebelum muat naik ke IG Story.';
 const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
@@ -2533,6 +2539,8 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
     const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR, false);
     const eqFallbackVf = buildIphoneSafeFallbackVf(1080, isHDR, true);
 
+    const syncStartSec = getSyncStartSec(probeInfo);
+
     const buildArgs = (vfStr) => {
         const a = [
             '-y',
@@ -2540,7 +2548,10 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
             '-err_detect', 'ignore_err'
         ];
         if (startSec !== null && startSec !== undefined) {
-            a.push('-ss', String(startSec));
+            const effStart = Number(startSec) === 0 && syncStartSec > 0 ? syncStartSec.toFixed(4) : String(startSec);
+            a.push('-ss', effStart);
+        } else if (syncStartSec > 0) {
+            a.push('-ss', syncStartSec.toFixed(4));
         }
         a.push('-i', inputPath);
         if (clipDur !== null && clipDur !== undefined) {
@@ -2678,9 +2689,9 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo, targetShortSide = 1080)
             shortSide <= 1080 &&
             shortSide <= targetShortSide &&
             srcFps <= 65 &&
-            Math.abs(vStart) <= 0.02 &&
-            Math.abs(aStart) <= 0.02 &&
-            Math.abs(vStart - aStart) <= 0.015 &&
+            Math.abs(vStart) <= 0.005 &&
+            Math.abs(aStart) <= 0.005 &&
+            Math.abs(vStart - aStart) <= 0.005 &&
             (!hasAudio || audioCodec === 'aac')
         );
     } catch {
@@ -2861,11 +2872,14 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
     const fallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, false);
     const eqFallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, true);
 
+    const syncStartSec = getSyncStartSec(probeInfo);
+
     const buildArgs = (vfStr) => {
         const a = [
             '-y',
             '-ignore_unknown',
             '-err_detect', 'ignore_err',
+            ...(syncStartSec > 0 ? ['-ss', syncStartSec.toFixed(4)] : []),
             '-i', inputPath,
             '-map', `0:${videoStreamIndex}`
         ];
@@ -2948,12 +2962,15 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
     const fallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, false);
     const eqFallbackVf = buildIphoneSafeFallbackVf(effectiveShortSide, isHDR, true);
 
+    const syncStartSec = getSyncStartSec(probeInfo);
+    const effectiveStartSec = (Number(startSec) === 0 && syncStartSec > 0) ? syncStartSec.toFixed(4) : String(startSec);
+
     const buildArgs = (vfStr) => {
         const a = [
             '-y',
             '-ignore_unknown',
             '-err_detect', 'ignore_err',
-            '-ss', String(startSec),
+            '-ss', effectiveStartSec,
             '-i', inputPath,
             '-t', String(clipDur),
             '-map', `0:${videoStreamIndex}`
@@ -3077,11 +3094,14 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
     const fallbackVf = buildIphoneSafeFallbackVf(1080, isHDR, false);
     const eqFallbackVf = buildIphoneSafeFallbackVf(1080, isHDR, true);
 
+    const syncStartSec = getSyncStartSec(probeInfo);
+
     const buildArgs = (vfStr) => {
         const a = [
             '-y',
             '-ignore_unknown',
             '-err_detect', 'ignore_err',
+            ...(syncStartSec > 0 ? ['-ss', syncStartSec.toFixed(4)] : []),
             '-i', inputPath
         ];
         if (maxDurationSec > 0) {
@@ -3173,11 +3193,14 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     ].join(',');
     const x265Params = `sao=0:open-gop=0:aq-mode=3:aq-strength=1.15:qcomp=0.80:psy-rd=1.50:psy-rdoq=1.00:rdoq-level=1:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
 
+    const syncStartSec = getSyncStartSec(probeInfo);
+
     const buildArgs = (vfStr) => {
         const a = [
             '-y',
             '-ignore_unknown',
             '-err_detect', 'ignore_err',
+            ...(syncStartSec > 0 ? ['-ss', syncStartSec.toFixed(4)] : []),
             '-i', inputPath
         ];
         if (maxDurationSec > 0) {
