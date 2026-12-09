@@ -4571,6 +4571,17 @@ let waConnectionState = {
     connectedAt: null,
     lastError: null
 };
+const waDebugLogs = [];
+function pushWaDebugLog(event, detail = '') {
+    try {
+        waDebugLogs.unshift({
+            ts: new Date().toISOString(),
+            event: String(event || ''),
+            detail: String(detail || '').slice(0, 300)
+        });
+        if (waDebugLogs.length > 50) waDebugLogs.length = 50;
+    } catch {}
+}
 
 const WEB_UPLOAD_DIR = path.join(TEMP_DIR, 'web_uploads');
 if (!fs.existsSync(WEB_UPLOAD_DIR)) {
@@ -5930,7 +5941,8 @@ function ensureHttpServer() {
                 uptimeText: `${hrs} jam ${mins} minit`,
                 chipConfigured: !!(CHIP_API_KEY && CHIP_BRAND_ID),
                 ffmpegBusy: globalFfmpegLock.busy,
-                queuedJobs
+                queuedJobs,
+                waDebugLogs: waDebugLogs.slice(0, 30)
             }
         });
     });
@@ -6384,6 +6396,7 @@ async function startBot() {
             waConnectionState.phone = sock.user?.id ? String(sock.user.id).split(':')[0] : pairingNumber;
             waConnectionState.connectedAt = new Date().toISOString();
             waConnectionState.lastError = null;
+            pushWaDebugLog('connection.open', `phone=${waConnectionState.phone} lid=${sock.user?.lid || ''}`);
             console.log(`\n=================================================`);
             console.log(`🚀 ${BOT_NAME} bersambung secara rasmi ke WhatsApp!`);
             console.log(`=================================================\n`);
@@ -6402,6 +6415,13 @@ async function startBot() {
 
         for (const msg of m.messages) {
             try {
+            const dbgJid = msg.key?.remoteJid || '';
+            const dbgAlt = msg.key?.remoteJidAlt || msg.key?.participantAlt || '';
+            if (!dbgJid.endsWith('@g.us') && !dbgJid.endsWith('@broadcast') && !dbgJid.endsWith('@newsletter')) {
+                const dbgInner = unwrapMessage(msg.message);
+                const dbgTypes = dbgInner ? Object.keys(dbgInner).filter(k => k !== 'messageContextInfo').join(',') : 'NO_INNER';
+                pushWaDebugLog('upsert', `type=${m.type} jid=${dbgJid} alt=${dbgAlt} fromMe=${!!msg.key?.fromMe} stub=${msg.messageStubType || ''} keys=${dbgTypes}`);
+            }
             if (msg.key && msg.key.id) {
                 storeCachedMessage(msg.key.id, unwrapMessage(msg.message) || msg.message);
             }
@@ -8023,6 +8043,7 @@ async function startBot() {
                 processUserQueue(userQueueKey).catch(err => console.error('[processUserQueue Video Error]:', err));
             }
             } catch (msgErr) {
+                pushWaDebugLog('upsert.error', msgErr?.message || String(msgErr));
                 console.error('[messages.upsert Error]:', msgErr);
             }
         }
