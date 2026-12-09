@@ -6032,6 +6032,31 @@ function ensureHttpServer() {
             }
             return res.json({ success: true, message: 'GC tidak tersedia (tiada --expose-gc).' });
         }
+        if (action === 'reconnectWa') {
+            try {
+                if (reconnectTimer) {
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = null;
+                }
+                isStartingBot = false;
+                if (currentSock) {
+                    try { currentSock.ev.removeAllListeners(); } catch {}
+                    try { currentSock.end(undefined); } catch {}
+                    currentSock = null;
+                }
+                waConnectionState = {
+                    ...waConnectionState,
+                    status: 'connecting',
+                    lastError: null
+                };
+                setTimeout(() => {
+                    startBot().catch(err => console.error('[Admin Reconnect WA Error]:', err));
+                }, 400);
+                return res.json({ success: true, message: 'Baileys sedang disambung semula menggunakan sesi sedia ada (tanpa padam login).' });
+            } catch (err) {
+                return res.status(500).json({ error: `Gagal sambung semula WhatsApp: ${err.message}` });
+            }
+        }
         if (action === 'resetWaSession') {
             try {
                 if (currentSock) {
@@ -6270,6 +6295,8 @@ async function startBot() {
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => false,
         markOnlineOnConnect: false,
+        keepAliveIntervalMs: 25000,
+        connectTimeoutMs: 60000,
         msgRetryCounterCache,
         retryRequestDelayMs: 500,
         getMessage: async (key) => getStoredMessage(key)
@@ -6403,6 +6430,9 @@ async function startBot() {
 
             // Keselamatan Anti-Loop
             if (msg.key.fromMe) {
+                if (msg.key?.id && sentMessageStore.has(msg.key.id)) {
+                    continue;
+                }
                 const caption = inner.videoMessage?.caption || inner.imageMessage?.caption || inner.documentMessage?.caption || '';
                 const text = inner.conversation || inner.extendedTextMessage?.text || caption;
 
@@ -6420,8 +6450,15 @@ async function startBot() {
                     continue;
                 }
 
-                const myJid = sock.user?.id ? sock.user.id.split(':')[0] : '';
-                if (!remoteJid.includes(myJid)) {
+                const myPn = sock.user?.id ? sock.user.id.split('@')[0].split(':')[0].replace(/\D/g, '') : '';
+                const myLid = sock.user?.lid ? sock.user.lid.split('@')[0].split(':')[0].replace(/\D/g, '') : '';
+                const remoteDigits = remoteJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+                const altDigits = altJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+                const isSelfChat = (
+                    (myPn && (remoteDigits === myPn || altDigits === myPn)) ||
+                    (myLid && (remoteDigits === myLid || altDigits === myLid))
+                );
+                if (!isSelfChat) {
                     continue;
                 }
             }
