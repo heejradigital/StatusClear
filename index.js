@@ -1014,6 +1014,13 @@ function findUserRecord(users, remoteJid, altJid) {
     return null;
 }
 
+function isLikelyRealPhoneDigits(val) {
+    const digits = String(val || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+    if (!digits || String(val || '').startsWith('tg_') || String(val || '').endsWith('@lid')) return false;
+    if (/^60\d{8,11}$/.test(digits)) return true;
+    return digits.length >= 9 && digits.length <= 13;
+}
+
 // Penyelarasan Menyeluruh LID Ahli Aktif Menggunakan WhatsApp Server
 async function syncAllActiveLids(sock) {
     try {
@@ -1023,7 +1030,7 @@ async function syncAllActiveLids(sock) {
 
         // Sentiasa selaraskan LID Super Admin (60194066718) dahulu
         try {
-            const [saWa] = await sock.onWhatsApp(`${PRIMARY_ADMIN}@s.whatsapp.net`);
+            const [saWa] = await sock.onWhatsApp(`${PRIMARY_ADMIN}@s.whatsapp.net`).catch(() => []);
             if (saWa && saWa.lid) {
                 const saLid = normalizeIdentifier(saWa.lid);
                 if (saLid) {
@@ -1049,11 +1056,11 @@ async function syncAllActiveLids(sock) {
         } catch {}
 
         for (const u of Object.values(users)) {
-            if (hasAnyAccess(u, false) && u.phone && !String(u.phone).startsWith('tg_') && !uniquePhones.has(u.phone)) {
+            if (hasAnyAccess(u, false) && u.phone && !u.lid && isLikelyRealPhoneDigits(u.phone) && !uniquePhones.has(u.phone)) {
                 uniquePhones.add(u.phone);
                 try {
                     const checkJid = u.phone.includes('@') ? u.phone : `${u.phone}@s.whatsapp.net`;
-                    const [waUser] = await sock.onWhatsApp(checkJid);
+                    const [waUser] = await sock.onWhatsApp(checkJid).catch(() => []);
                     if (waUser && waUser.lid) {
                         const cleanLid = normalizeIdentifier(waUser.lid);
                         u.lid = cleanLid;
@@ -2163,11 +2170,14 @@ async function processUserQueue(userKey) {
                 recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType, mode: job.mode || 'WA', status: 'failed', note: jobErr.message });
                 try {
                     if (currentSock || job.sock) {
-                        const errReplyText = mediaType === 'photo'
-                            ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
-                            : (jobErr.message === USER_FRIENDLY_VIDEO_ERROR
-                                ? USER_FRIENDLY_VIDEO_ERROR
-                                : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`);
+                        const isBadDecrypt = /bad decrypt/i.test(String(jobErr?.message || ''));
+                        const errReplyText = isBadDecrypt
+                            ? `⚠️ Sesi penyulitan WhatsApp baru sahaja disegarkan. Sila hantar semula ${mediaType === 'photo' ? 'gambar' : 'video'} anda sekali lagi.`
+                            : (mediaType === 'photo'
+                                ? `Ralat: Proses penambahbaikan foto gagal dilaksanakan. (${jobErr.message})`
+                                : (jobErr.message === USER_FRIENDLY_VIDEO_ERROR
+                                    ? USER_FRIENDLY_VIDEO_ERROR
+                                    : `Ralat: Proses pengoptimuman video gagal dilaksanakan. (${jobErr.message})`));
                         await sendHumanReply(currentSock || job.sock, remoteJid, {
                             text: errReplyText
                         }, quoteOpts);
@@ -6433,6 +6443,7 @@ async function startBot() {
 
     sock.ev.on('messages.upsert', async (m) => {
         if (!m.messages || m.messages.length === 0) return;
+        if (m.type && m.type !== 'notify') return;
 
         for (const msg of m.messages) {
             try {
@@ -6569,11 +6580,11 @@ async function startBot() {
                 const seenPhones = new Set();
                 if (!user || !hasAnyAccess(user, false))
                 for (const u of Object.values(users)) {
-                    if (hasAnyAccess(u, false) && u.phone && !seenPhones.has(u.phone)) {
+                    if (hasAnyAccess(u, false) && u.phone && isLikelyRealPhoneDigits(u.phone) && !seenPhones.has(u.phone)) {
                         seenPhones.add(u.phone);
                         try {
                             const checkJid = u.phone.includes('@') ? u.phone : `${u.phone}@s.whatsapp.net`;
-                            const [waUser] = await sock.onWhatsApp(checkJid);
+                            const [waUser] = await sock.onWhatsApp(checkJid).catch(() => []);
                             if (waUser && waUser.lid) {
                                 const cleanLid = normalizeIdentifier(waUser.lid);
                                 u.lid = cleanLid;
@@ -8012,6 +8023,7 @@ async function startBot() {
                     sock,
                     queuedAt: Date.now()
                 });
+                sock.sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } }).catch(() => {});
 
                 const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
                 if ((userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {
@@ -8052,6 +8064,7 @@ async function startBot() {
                 };
 
                 userQueueState.readyQueue.push(videoJob);
+                sock.sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } }).catch(() => {});
 
                 const totalQueued = userQueueState.readyQueue.length + userQueueState.pendingModeItems.length;
                 if (!alreadyOverVideoQuota && (userQueueState.isProcessing || totalQueued > 1) && !userQueueState.queueWarned) {

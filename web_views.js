@@ -2330,10 +2330,16 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           <div id="sys-pairing-box" class="code-box hidden"></div>
           <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px;">
             <button id="btn-trigger-gc" class="btn btn-secondary btn-sm" type="button">Bersihkan Memori (GC)</button>
+            <button id="btn-reconnect-wa" class="btn btn-secondary btn-sm" type="button">Sambung Semula Soket</button>
             <button id="btn-reset-wa" class="btn btn-danger btn-sm" type="button">Minta Kod Pairing Baru (Reset Auth)</button>
             <button id="btn-refresh-sys" class="btn btn-primary btn-sm" type="button">Segar Semula Status</button>
           </div>
           <div id="sys-alert" class="alert"></div>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <div class="section-label">Diagnostik Baileys Masa Nyata</div>
+          <h3>Log Aktiviti WhatsApp (Terkini)</h3>
+          <div id="sys-wa-logs" class="kv-list" style="margin-top:10px; max-height:260px; overflow-y:auto; font-size:12px;"></div>
         </div>
       </section>
     </main>
@@ -2877,6 +2883,34 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           pairBox.classList.add('hidden');
           pairBox.innerHTML = '';
         }
+
+        const waLogsBox = $('sys-wa-logs');
+        if (waLogsBox) {
+          waLogsBox.innerHTML = '';
+          const logs = Array.isArray(sys.waDebugLogs) ? sys.waDebugLogs : [];
+          if (!logs.length) {
+            const emptyEl = document.createElement('div');
+            emptyEl.className = 'kv-row';
+            emptyEl.textContent = 'Tiada log aktiviti direkodkan lagi.';
+            waLogsBox.appendChild(emptyEl);
+          } else {
+            logs.forEach(item => {
+              const row = document.createElement('div');
+              row.className = 'kv-row';
+              row.style.alignItems = 'flex-start';
+              const left = document.createElement('span');
+              left.style.opacity = '0.75';
+              left.textContent = (item.ts ? item.ts.slice(11, 19) : '-') + ' [' + (item.event || '-') + ']';
+              const right = document.createElement('strong');
+              right.style.wordBreak = 'break-word';
+              right.style.textAlign = 'right';
+              right.textContent = item.detail || '-';
+              row.appendChild(left);
+              row.appendChild(right);
+              waLogsBox.appendChild(row);
+            });
+          }
+        }
       }
 
       async function loadAdminDashboard() {
@@ -3015,6 +3049,17 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
           const res = await apiPost('/api/admin/system-action', { action: 'triggerGC' });
           showAlert($('sys-alert'), res.message || 'GC selesai.', 'success');
           await loadAdminDashboard();
+        } catch (err) {
+          showAlert($('sys-alert'), err.message, 'error');
+        }
+      });
+
+      $('btn-reconnect-wa').addEventListener('click', async () => {
+        hideAlert($('sys-alert'));
+        try {
+          const res = await apiPost('/api/admin/system-action', { action: 'reconnectWa' });
+          showAlert($('sys-alert'), res.message || 'Menyambung semula soket Baileys...', 'success');
+          setTimeout(loadAdminDashboard, 2500);
         } catch (err) {
           showAlert($('sys-alert'), err.message, 'error');
         }
