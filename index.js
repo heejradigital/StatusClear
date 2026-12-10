@@ -1505,12 +1505,18 @@ function getUserMediaQueue(userKey) {
 const globalFfmpegLock = {
     busy: false,
     waiters: [],
-    async acquire() {
+    async acquire(priority = false) {
         if (!this.busy) {
             this.busy = true;
             return;
         }
-        await new Promise(resolve => this.waiters.push(resolve));
+        await new Promise(resolve => {
+            if (priority) {
+                this.waiters.unshift(resolve);
+            } else {
+                this.waiters.push(resolve);
+            }
+        });
     },
     release() {
         if (this.waiters.length > 0) {
@@ -1520,8 +1526,8 @@ const globalFfmpegLock = {
             this.busy = false;
         }
     },
-    async run(fn, timeoutMs = 420000) {
-        await this.acquire();
+    async run(fn, timeoutMs = 420000, priority = false) {
+        await this.acquire(priority);
         let timer = null;
         try {
             return await Promise.race([
@@ -2164,7 +2170,7 @@ async function processUserQueue(userKey) {
                             }
                         }
                     }
-                });
+                }, 420000, isJobSuperAdmin);
             } catch (jobErr) {
                 console.error(`[Ralat Pemprosesan ${mediaType === 'photo' ? 'Imej' : 'Video'}]`, jobErr);
                 recordUploadActivity({ phone: latestUser?.phone || userKey, source: isWebJob ? 'web' : 'whatsapp', mediaType, mode: job.mode || 'WA', status: 'failed', note: jobErr.message });
@@ -2185,7 +2191,7 @@ async function processUserQueue(userKey) {
                 } catch {}
             }
 
-            if (userState.readyQueue.length > 0) {
+            if (!isJobSuperAdmin && userState.readyQueue.length > 0) {
                 await new Promise(resolve => setTimeout(resolve, 500));
             }
         }
@@ -2723,7 +2729,7 @@ function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, 
         '-fps_mode', 'cfr',
         '-r', String(fpsStr),
         '-c:v', 'libx264',
-        '-preset', 'medium',
+        '-preset', 'fast',
         '-profile:v', 'high',
         '-level:v', h264Level || (isHighFps ? '4.2' : '4.1'),
         '-pix_fmt', 'yuv420p',
@@ -2736,7 +2742,7 @@ function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, 
         '-x264-params', x264Params,
         '-pass', '1',
         '-passlogfile', passLogPrefix,
-        '-threads', '2',
+        '-threads', '0',
         '-f', 'null',
         '-'
     );
@@ -2811,7 +2817,7 @@ function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, aud
         '-muxpreload', '0',
         '-brand', 'mp42',
         '-movflags', '+faststart',
-        '-threads', '2',
+        '-threads', '0',
         outputPath
     );
     return a;
@@ -2883,7 +2889,7 @@ function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamI
         '-muxpreload', '0',
         '-brand', 'mp42',
         '-movflags', '+faststart',
-        '-threads', '2',
+        '-threads', '0',
         outputPath
     );
     return a;
@@ -3375,7 +3381,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-fps_mode', 'cfr',
             '-r', String(fpsStr),
             '-c:v', 'libx265',
-            '-preset', 'medium',
+            '-preset', 'fast',
             '-level:v', h264Level,
             '-pix_fmt', 'yuv420p10le',
             '-b:v', `${targetVideoKbps}k`,
@@ -3385,7 +3391,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-keyint_min', String(keyintMin),
             '-sc_threshold', '40',
             '-x265-params', `${baseX265Params}:pass=1:stats=${x265StatsPath}`,
-            '-threads', '2',
+            '-threads', '0',
             '-f', 'null',
             '-'
         );
