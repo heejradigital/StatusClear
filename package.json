@@ -4,7 +4,7 @@
   "description": "Wasap Clear - Sistem Pengoptimuman Video & Foto WhatsApp Status HD",
   "main": "index.js",
   "scripts": {
-    "start": "node --expose-gc --max-old-space-size=384 index.js"
+    "start": "node --expose-gc --max-old-space-size=2048 index.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.24",

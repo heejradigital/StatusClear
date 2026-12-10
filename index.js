@@ -7143,17 +7143,17 @@ async function startBot() {
                     const uptimeSec = Math.floor(process.uptime());
                     const hours = Math.floor(uptimeSec / 3600);
                     const minutes = Math.floor((uptimeSec % 3600) / 60);
-                    const percentage = ((parseFloat(rssMB) / 384) * 100).toFixed(1);
+                    const percentage = ((parseFloat(rssMB) / 2048) * 100).toFixed(1);
 
                     await sendCachedMessage(sock, remoteJid, {
                         text:
                             `STATUS SISTEM & PRESTASI PELAYAN\n\n` +
                             `Penggunaan Memori:\n` +
-                            `• Memori Fizikal (RSS): ${rssMB} MB / 384.0 MB (${percentage}%)\n` +
+                            `• Memori Fizikal (RSS): ${rssMB} MB / 2048.0 MB (${percentage}%)\n` +
                             `• Memori Heap Aktif: ${heapUsedMB} MB\n` +
                             `• Simpanan Mesej (cachedMessages): ${cachedMessages.size}/${MAX_CACHED_MESSAGES} item\n` +
                             `• HitPay Status: ${HITPAY_API_KEY ? 'Aktif (' + HITPAY_ENV + ')' : 'HITPAY_API_KEY Tiada'}\n` +
-                            `• Kawalan Memori (GC): Aktif (--expose-gc & 384M Cap)\n\n` +
+                            `• Kawalan Memori (GC): Aktif (--expose-gc & 2048M Cap)\n\n` +
                             `Status Antrian Pemprosesan:\n` +
                             `• Sedang Diproses: ${videoQueue.activeJob ? '1 Media' : 'Tiada'}\n` +
                             `• Menunggu Dalam Antrian: ${videoQueue.waitingLength} / ${MAX_QUEUE_SIZE} Media\n\n` +
