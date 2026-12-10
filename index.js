@@ -8820,6 +8820,7 @@ async function startTelegramBot() {
 
 backupAndMigrateLegacyDataOnStartup();
 migrateNamesAndFinancialsOnStartup();
+ensureHttpServer();
 startBot();
 setTimeout(() => {
     recoverSubscribersFromHitPay(true).catch(() => {});
