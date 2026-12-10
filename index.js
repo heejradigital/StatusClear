@@ -28,6 +28,7 @@ const {
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode');
 const { spawn, execSync, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -5905,6 +5906,12 @@ function ensureHttpServer() {
         const mins = Math.floor((uptimeSec % 3600) / 60);
         const botConnected = !!(currentSock && currentSock.user && waConnectionState.status === 'connected');
         const todayUploads = (stats.todayUploads && stats.todayUploads.date === todayMYT) ? stats.todayUploads.count : 0;
+        let qrDataUrl = null;
+        if (!botConnected && waConnectionState.qr) {
+            try {
+                qrDataUrl = await QRCode.toDataURL(waConnectionState.qr, { width: 260, margin: 2 });
+            } catch {}
+        }
 
         return res.json({
             overview: {
@@ -5935,6 +5942,7 @@ function ensureHttpServer() {
                 botPhone: waConnectionState.phone,
                 pairingCode: waConnectionState.pairingCode,
                 qr: waConnectionState.qr,
+                qrDataUrl,
                 lastError: waConnectionState.lastError,
                 rssMB: (mem.rss / (1024 * 1024)).toFixed(1),
                 heapMB: (mem.heapUsed / (1024 * 1024)).toFixed(1),
@@ -6303,7 +6311,7 @@ async function startBot() {
         },
         logger,
         printQRInTerminal: false,
-        browser: Browsers.ubuntu('Chrome'),
+        browser: Browsers.macOS('Chrome'),
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => false,
         markOnlineOnConnect: false,

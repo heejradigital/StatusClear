@@ -2845,13 +2845,37 @@ const ADMIN_WEB_HTML = `<!DOCTYPE html>
         $('sys-queue').textContent = (sys.ffmpegBusy ? 'Sedang Memproses' : 'Sedia') + ' (' + (sys.queuedJobs || 0) + ' dalam giliran)';
 
         const pairBox = $('sys-pairing-box');
-        if (!sys.botConnected && (sys.pairingCode || sys.qr)) {
+        if (!sys.botConnected && (sys.pairingCode || sys.qr || sys.qrDataUrl)) {
           pairBox.classList.remove('hidden');
-          pairBox.textContent = sys.pairingCode
-            ? 'Kod Pautan WhatsApp (8-Digit): ' + sys.pairingCode
-            : 'QR String Aktif: ' + sys.qr;
+          pairBox.innerHTML = '';
+          if (sys.pairingCode) {
+            const codeLine = document.createElement('div');
+            codeLine.style.fontWeight = '700';
+            codeLine.style.marginBottom = sys.qrDataUrl ? '12px' : '0';
+            codeLine.textContent = 'Kod Pautan WhatsApp (8-Digit): ' + sys.pairingCode;
+            pairBox.appendChild(codeLine);
+          }
+          if (sys.qrDataUrl) {
+            const qrHint = document.createElement('div');
+            qrHint.style.fontSize = '12px';
+            qrHint.style.opacity = '0.85';
+            qrHint.style.marginBottom = '10px';
+            qrHint.textContent = 'Atau imbas QR Code di bawah (WhatsApp -> Linked Devices -> Link a Device):';
+            pairBox.appendChild(qrHint);
+            const img = document.createElement('img');
+            img.src = sys.qrDataUrl;
+            img.alt = 'WhatsApp QR Code';
+            img.style.width = '220px';
+            img.style.height = '220px';
+            img.style.borderRadius = '12px';
+            img.style.background = '#ffffff';
+            img.style.padding = '8px';
+            img.style.display = 'block';
+            pairBox.appendChild(img);
+          }
         } else {
           pairBox.classList.add('hidden');
+          pairBox.innerHTML = '';
         }
       }
 
