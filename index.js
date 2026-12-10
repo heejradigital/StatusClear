@@ -1267,6 +1267,16 @@ function gracefulShutdown(signal) {
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+    const msg = reason && reason.stack ? reason.stack : String(reason);
+    console.error('[UnhandledRejection Guard]:', msg);
+    if (typeof pushWaDebugLog === 'function') pushWaDebugLog('unhandledRejection', String(reason?.message || reason));
+});
+process.on('uncaughtException', (err) => {
+    const msg = err && err.stack ? err.stack : String(err);
+    console.error('[UncaughtException Guard]:', msg);
+    if (typeof pushWaDebugLog === 'function') pushWaDebugLog('uncaughtException', String(err?.message || err));
+});
 
 async function sendHumanReply(sock, targetJid, content, options = {}) {
     if (!sock || !targetJid) return null;
@@ -6291,7 +6301,10 @@ async function startBot() {
         applyPendingUserMigrations();
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
         const verRes = await (typeof fetchLatestWaWebVersion === 'function'
-            ? fetchLatestWaWebVersion({}).catch(() => fetchLatestBaileysVersion())
+            ? Promise.race([
+                fetchLatestWaWebVersion({}),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('WA Web version timeout')), 5000))
+            ]).catch(() => fetchLatestBaileysVersion())
             : fetchLatestBaileysVersion());
         const version = verRes.version;
 

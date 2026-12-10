@@ -17,4 +17,4 @@ COPY . .
 
 ENV NODE_ENV=production
 
-CMD ["node", "--expose-gc", "--max-old-space-size=256", "index.js"]
+CMD ["node", "--expose-gc", "--max-old-space-size=384", "index.js"]
