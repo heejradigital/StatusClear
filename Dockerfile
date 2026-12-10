@@ -16,6 +16,5 @@ RUN npm install --omit=dev
 COPY . .
 
 ENV NODE_ENV=production
-ENV AUTH_DIR=/app/auth_info
 
 CMD ["node", "--expose-gc", "--max-old-space-size=256", "index.js"]

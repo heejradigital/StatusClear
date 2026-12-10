@@ -124,7 +124,7 @@ async function notifyAdmins(sock, text) {
 const DATA_DIR = path.resolve(
     process.env.DATA_DIR || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'))
 );
-const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(__dirname, 'auth_info'));
+const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(DATA_DIR, 'auth_info'));
 const TEMP_DIR = path.join(__dirname, 'temp');
 
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
