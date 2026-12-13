@@ -2399,6 +2399,14 @@ async function probeVideo(filePath, binPath) {
                     const parsedBr = parseInt(rawBr, 10);
                     if (!isNaN(parsedBr) && parsedBr > 0) bitRateBps = parsedBr;
 
+                    const transfer = String(vStream?.color_transfer || '').toLowerCase();
+                    const primaries = String(vStream?.color_primaries || '').toLowerCase();
+                    const space = String(vStream?.color_space || '').toLowerCase();
+                    const range = String(vStream?.color_range || '').toLowerCase();
+                    colorTransfer = transfer;
+                    colorPrimaries = primaries;
+                    colorSpace = space;
+
                     rawAvgFrameRate = String(vStream?.avg_frame_rate || '');
                     rawRFrameRate = String(vStream?.r_frame_rate || '');
                     nbFrames = Number(vStream?.nb_frames || 0);
@@ -2406,6 +2414,10 @@ async function probeVideo(filePath, binPath) {
                         index: videoStreamIndex,
                         codec_name: videoCodec,
                         pix_fmt: pixFmt,
+                        color_space: space,
+                        color_primaries: primaries,
+                        color_transfer: transfer,
+                        color_range: range,
                         avg_frame_rate: rawAvgFrameRate,
                         r_frame_rate: rawRFrameRate,
                         nb_frames: vStream.nb_frames,
@@ -2419,13 +2431,6 @@ async function probeVideo(filePath, binPath) {
                         if (calc > 0 && calc <= 240) avgFps = calc;
                     }
                     fps = avgFps || rFps || 30;
-
-                    const transfer = String(vStream?.color_transfer || '').toLowerCase();
-                    const primaries = String(vStream?.color_primaries || '').toLowerCase();
-                    const space = String(vStream?.color_space || '').toLowerCase();
-                    colorTransfer = transfer;
-                    colorPrimaries = primaries;
-                    colorSpace = space;
 
                     const firstVideoFrame = frames.find(f => f.media_type === 'video' || Number(f.stream_index) === videoStreamIndex);
                     const sideDataStr = (
@@ -2496,6 +2501,7 @@ async function probeVideo(filePath, binPath) {
                 colorTransfer,
                 colorPrimaries,
                 colorSpace,
+                colorRange: String(videoStreamMeta?.color_range || '').toLowerCase(),
                 videoStreamIndex,
                 videoCodec,
                 pixFmt,
@@ -2636,16 +2642,84 @@ function cleanupPassLogFiles(passLogPrefix) {
     } catch {}
 }
 
+function analyzeVideoColor(videoStream, srcShortSide = 1080, isHdr = false) {
+    const srcSpace = String(videoStream?.color_space || videoStream?.colorSpace || '').toLowerCase();
+    const srcPrimaries = String(videoStream?.color_primaries || videoStream?.colorPrimaries || '').toLowerCase();
+    const srcTransfer = String(videoStream?.color_transfer || videoStream?.colorTransfer || '').toLowerCase();
+    const srcRangeRaw = String(videoStream?.color_range || videoStream?.colorRange || '').toLowerCase();
+    const srcPixFmt = String(videoStream?.pix_fmt || videoStream?.pixFmt || '').toLowerCase();
+
+    const isFullRange = srcRangeRaw === 'pc' || srcRangeRaw === 'jpeg' || srcPixFmt.startsWith('yuvj');
+    const scaleInRange = isFullRange ? 'full' : 'tv';
+    const zscaleInRange = isFullRange ? 'full' : 'limited';
+    const isBt601 = srcSpace === 'smpte170m' || srcSpace === 'bt470bg' || (!srcSpace && srcShortSide < 720);
+    const scaleInMatrix = isBt601 ? 'bt601' : (srcSpace.startsWith('bt2020') ? 'bt2020' : 'bt709');
+    const isDisplayP3Sdr = !isHdr && srcPrimaries === 'smpte432';
+
+    return {
+        srcSpace,
+        srcPrimaries,
+        srcTransfer,
+        srcRangeRaw,
+        srcPixFmt,
+        isFullRange,
+        scaleInRange,
+        zscaleInRange,
+        isBt601,
+        scaleInMatrix,
+        isDisplayP3Sdr
+    };
+}
+
+function buildColorAndScaleFilter(videoStream, targetShortSide = 1080, srcShortSide = 1080, isHdr = false, binPath = null) {
+    const c = analyzeVideoColor(videoStream, srcShortSide, isHdr);
+    const hasZscale = checkZscaleSupport(binPath);
+    const shortCap = Number(targetShortSide || 1080);
+    const scaleExpr = `scale='if(gt(iw,ih),-2,trunc(min(${shortCap},iw)/2)*2)':'if(gt(iw,ih),trunc(min(${shortCap},ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int`;
+
+    if (isHdr) {
+        if (hasZscale) {
+            const hdrTin = c.srcTransfer === 'smpte2084' ? 'smpte2084' : 'arib-std-b67';
+            return (
+                `zscale=min=bt2020nc:pin=bt2020:tin=${hdrTin}:rin=${c.zscaleInRange},` +
+                `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,` +
+                `tonemap=tonemap=mobius:desat=0.5,zscale=t=bt709:m=bt709:r=limited,` +
+                `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+            );
+        }
+        return (
+            `colorspace=all=bt709:iall=bt2020:fast=1,` +
+            `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+        );
+    }
+
+    if (c.isDisplayP3Sdr) {
+        if (hasZscale) {
+            const zMin = c.isBt601 ? 'smpte170m' : 'bt709';
+            return (
+                `zscale=pin=smpte432:min=${zMin}:tin=bt709:rin=${c.zscaleInRange}:p=bt709:m=bt709:t=bt709:r=limited,` +
+                `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+            );
+        }
+        return `${scaleExpr}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1`;
+    }
+
+    return `${scaleExpr}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1`;
+}
+
 function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec }) {
     try {
         const width = Number(probeInfo?.width || 0);
         const height = Number(probeInfo?.height || 0);
+        const srcShortSide = getSourceShortSide(probeInfo);
+        const isHDR = !!probeInfo?.isHDR;
+        const c = analyzeVideoColor(probeInfo?.videoStream || probeInfo, srcShortSide, isHDR);
         const inputBytes = (inputPath && fs.existsSync(inputPath)) ? fs.statSync(inputPath).size : 0;
         const outBytes = (outputPath && fs.existsSync(outputPath)) ? fs.statSync(outputPath).size : 0;
         const safePeak = Number(peakFps || 0);
         const safeDur = Math.max(Number(segDurationSec || 0), 0);
         console.log(
-            `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} dur=${safeDur.toFixed(1)}s`
+            `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} dur=${safeDur.toFixed(1)}s color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv`
         );
     } catch {}
 }
@@ -2671,35 +2745,20 @@ function computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, isIgh = fals
     return { targetMegaBytes, totalBudgetKbps, targetVideoKbps, maxKbps, bufsizeKbps };
 }
 
-function buildPureStatusFilterChain(binPath, isHDR, srcShortSide = 1080) {
-    const hasZscale = checkZscaleSupport(binPath);
+function buildPureStatusFilterChain(binPath, isHDR, srcShortSide = 1080, probeInfo = null) {
     const hasCas = checkCasSupport(binPath);
-    const filterParts = [];
-
-    if (isHDR) {
-        if (hasZscale) {
-            filterParts.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
-        } else {
-            filterParts.push('colorspace=all=bt709:iall=bt2020:fast=1');
-        }
-    }
-
-    filterParts.push(PURE_STATUS_SPLINE_SCALE, 'setsar=1');
-
-    if (srcShortSide >= 1800) {
-        const sharp4k = hasCas ? 'cas=strength=0.08' : 'unsharp=3:3:0.25:3:3:0.0';
-        filterParts.push('eq=contrast=1.02:saturation=1.04', sharp4k);
-    } else {
-        const sharp1080 = hasCas ? 'cas=strength=0.14' : 'unsharp=3:3:0.35:3:3:0.0';
-        filterParts.push('eq=contrast=1.02:saturation=1.04', sharp1080);
-    }
-
-    filterParts.push('format=yuv420p', 'setpts=PTS-STARTPTS');
-    return filterParts.join(',');
+    const videoStream = probeInfo?.videoStream || probeInfo || {};
+    const colorScale = buildColorAndScaleFilter(videoStream, 1080, srcShortSide, isHDR, binPath);
+    const sharpFilter = srcShortSide >= 1800
+        ? (hasCas ? 'cas=strength=0.08:planes=1' : 'unsharp=3:3:0.20:3:3:0.0')
+        : (hasCas ? 'cas=strength=0.12:planes=1' : 'unsharp=3:3:0.30:3:3:0.0');
+    return `${colorScale},${sharpFilter},format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
-function buildPureStatusFallbackVf() {
-    return `${PURE_STATUS_SPLINE_SCALE},setsar=1,eq=contrast=1.02:saturation=1.04,format=yuv420p,setpts=PTS-STARTPTS`;
+function buildPureStatusFallbackVf(srcShortSide = 1080, probeInfo = null) {
+    const videoStream = probeInfo?.videoStream || probeInfo || {};
+    const c = analyzeVideoColor(videoStream, srcShortSide, false);
+    return `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1,format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
 function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null }) {
@@ -2930,8 +2989,8 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
     const { peakFps, fpsStr, gop, keyintMin, isHighFps, h264Level } = resolveTargetFps(probeInfo, durationSec);
     const segDurationSec = Math.max(Number(clipDur || durationSec || 0), 1);
     const { targetVideoKbps, maxKbps, bufsizeKbps } = computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, true, false);
-    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide);
-    const fallbackVf = buildPureStatusFallbackVf();
+    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide, probeInfo);
+    const fallbackVf = buildPureStatusFallbackVf(srcShortSide, probeInfo);
     const passLogPrefix = createPassLogPrefix('igh');
 
     const pass1Args = buildPureStatusPass1Args({
@@ -3009,6 +3068,7 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo) {
         const isHdr = !!probeInfo.isHDR;
         const srcShortSide = getSourceShortSide(probeInfo);
         const srcLongSide = getSourceLongSide(probeInfo);
+        const colorInfo = analyzeVideoColor(probeInfo.videoStream || probeInfo, srcShortSide, isHdr);
         const dur = Number(probeInfo.duration || 0);
         const { peakFps, avgFps, rFps } = resolveTargetFps(probeInfo, dur);
         const effectiveBitrateKbps = Number(probeInfo.srcBitrateKbps || 0) || (dur > 0 ? Math.round((inputBytes * 8) / (dur * 1000)) : 999999);
@@ -3031,6 +3091,9 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo) {
             videoCodec === 'h264' &&
             pixFmt === 'yuv420p' &&
             !isHdr &&
+            !colorInfo.isFullRange &&
+            !colorInfo.isBt601 &&
+            !colorInfo.isDisplayP3Sdr &&
             srcShortSide > 0 &&
             srcShortSide <= 1080 &&
             srcLongSide > 0 &&
@@ -3171,8 +3234,8 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
     }
 
     // Layer 2: 2-Pass Constrained VBR Mastering (aq-mode=1 water sharpness, bf=2:b-pyramid=none, sc_threshold=40, Spline+CAS, exact CFR, 0.000s lock)
-    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide);
-    const fallbackVf = buildPureStatusFallbackVf();
+    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide, probeInfo);
+    const fallbackVf = buildPureStatusFallbackVf(srcShortSide, probeInfo);
     const passLogPrefix = createPassLogPrefix('wa');
 
     const pass1Args = buildPureStatusPass1Args({
@@ -3211,8 +3274,8 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
     const { peakFps, fpsStr, targetFps, gop, keyintMin, isHighFps, h264Level } = resolveTargetFps(probeInfo, durationSec);
     const segDurationSec = Math.max(Number(clipDur || 0), 1);
     const { targetVideoKbps, maxKbps, bufsizeKbps } = computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, false, true);
-    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide);
-    const fallbackVf = buildPureStatusFallbackVf();
+    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide, probeInfo);
+    const fallbackVf = buildPureStatusFallbackVf(srcShortSide, probeInfo);
     const passLogPrefix = createPassLogPrefix('wasplit');
 
     const pass1Args = buildPureStatusPass1Args({
@@ -3296,8 +3359,8 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
         }
     }
 
-    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide);
-    const fallbackVf = buildPureStatusFallbackVf();
+    const vfChain = buildPureStatusFilterChain(binPath, isHDR, srcShortSide, probeInfo);
+    const fallbackVf = buildPureStatusFallbackVf(srcShortSide, probeInfo);
     const passLogPrefix = createPassLogPrefix('tt');
     const clipDur = maxDurationSec > 0 ? maxDurationSec : null;
 
@@ -3344,21 +3407,26 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const { targetVideoKbps, maxKbps, bufsizeKbps } = computeTwoPassVbrSpec(effDur, isHighFps, hasValidAudio, false, false);
 
     const sharpFilter = srcShortSide >= 1800
-        ? (hasCas ? 'cas=strength=0.08' : 'unsharp=3:3:0.25:3:3:0.0')
-        : (hasCas ? 'cas=strength=0.14' : 'unsharp=3:3:0.35:3:3:0.0');
-    const filterParts = [PURE_STATUS_SPLINE_SCALE, 'setsar=1', sharpFilter];
+        ? (hasCas ? 'cas=strength=0.08:planes=1' : 'unsharp=3:3:0.20:3:3:0.0')
+        : (hasCas ? 'cas=strength=0.12:planes=1' : 'unsharp=3:3:0.30:3:3:0.0');
+    const cHdr = analyzeVideoColor(probeInfo?.videoStream || probeInfo, srcShortSide, false);
+    const filterParts = [
+        `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${cHdr.scaleInMatrix}:out_color_matrix=${isNativeHdr || !hasZscale ? cHdr.scaleInMatrix : 'bt709'}:in_range=${cHdr.scaleInRange}:out_range=tv`,
+        'setsar=1',
+        sharpFilter
+    ];
     if (isNativeHdr || !hasZscale) {
         filterParts.push('format=yuv420p10le', 'setpts=PTS-STARTPTS');
     } else {
         filterParts.push(
-            'zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=300',
+            'zscale=tin=bt709:min=bt709:pin=bt709:rin=limited:t=smpte2084:m=bt2020nc:p=bt2020:r=limited:npl=300',
             'format=yuv420p10le',
             'setpts=PTS-STARTPTS'
         );
     }
 
     const vfChain = filterParts.join(',');
-    const fallbackVf = `${PURE_STATUS_SPLINE_SCALE},setsar=1,format=yuv420p10le,setpts=PTS-STARTPTS`;
+    const fallbackVf = `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${cHdr.scaleInMatrix}:out_color_matrix=bt709:in_range=${cHdr.scaleInRange}:out_range=tv,setsar=1,format=yuv420p10le,setpts=PTS-STARTPTS`;
     const passLogPrefix = createPassLogPrefix('tthdr');
     const x265StatsPath = `${passLogPrefix}_x265.log`.replace(/\\/g, '/').replace(/:/g, '\\:');
     const baseX265Params = `sao=0:open-gop=0:bframes=2:b-pyramid=0:ref=2:rc-lookahead=30:vbv-maxrate=${maxKbps}:vbv-bufsize=${bufsizeKbps}:vbv-init=0.9:aq-mode=1:aq-strength=0.80:qcomp=0.75:qpmin=14:deblock=-1,-1:psy-rd=1.15:psy-rdoq=1.00:rdoq-level=1:scenecut=40:keyint=${gop}:min-keyint=${keyintMin}:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
