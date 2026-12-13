@@ -2244,10 +2244,10 @@ function resolveTargetFps(videoStreamOrProbe, durationSec = 0) {
     const peakFps = Math.max(safeAvg, safeR) || safeAvg;
     const isHighFps = peakFps >= 40;
 
-    const hasDen1001 = rawAvg.endsWith('/1001') || rawR.endsWith('/1001');
-    const isNtsc5994 = hasDen1001 || Math.abs(peakFps - 59.94) <= 0.025 || Math.abs(safeAvg - 59.94) <= 0.025;
-    const isNtsc2997 = hasDen1001 || Math.abs(peakFps - 29.97) <= 0.025 || Math.abs(safeAvg - 29.97) <= 0.025;
-    const isNtsc23976 = hasDen1001 || Math.abs(peakFps - 23.976) <= 0.025 || Math.abs(safeAvg - 23.976) <= 0.025;
+    const rawHas1001Denom = rawAvg.endsWith('/1001') || rawR.endsWith('/1001');
+    const isNtsc5994 = rawHas1001Denom || (safeAvg >= 59.85 && safeAvg < 59.965);
+    const isNtsc2997 = rawHas1001Denom || (safeAvg >= 29.90 && safeAvg < 29.985);
+    const isNtsc23976 = rawHas1001Denom || (safeAvg >= 23.90 && safeAvg < 23.988);
 
     if (isHighFps) {
         const fpsStr = isNtsc5994 ? '60000/1001' : '60';
@@ -2595,9 +2595,12 @@ function getWaBaseSpec(probeOrFps) {
     };
 }
 
-const WATER_MASTER_X264_PARAMS = 'me=umh:subme=7:merange=24:trellis=1:bf=2:b-pyramid=none:ref=2:rc-lookahead=30:vbv-init=0.9:aq-mode=1:aq-strength=0.80:psy-rd=1.15,0.00:qcomp=0.75:qpmin=14:deblock=-1,-1:chroma_qp_offset=-2:nr=0:open-gop=0';
-function buildPureStatusX264Params() {
-    return WATER_MASTER_X264_PARAMS;
+function buildPureStatusX264Params(isHighFps = false, targetVideoKbps = 6000) {
+    const deblockVal = Number(targetVideoKbps || 0) < 4000 ? '0,0' : '-1,-1';
+    if (isHighFps) {
+        return `me=umh:subme=7:merange=32:trellis=1:bf=0:ref=2:weightp=1:rc-lookahead=32:vbv-init=0.9:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=14:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
+    }
+    return `me=umh:subme=7:merange=32:trellis=1:bf=2:b-pyramid=none:b-adapt=1:ref=3:weightp=1:rc-lookahead=32:vbv-init=0.9:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=14:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
 }
 function getSourceShortSide(probeInfo) {
     return Number(probeInfo?.shortSide || Math.min(probeInfo?.width || 1080, probeInfo?.height || 1920));
@@ -2605,7 +2608,7 @@ function getSourceShortSide(probeInfo) {
 function getSourceLongSide(probeInfo) {
     return Number(probeInfo?.longSide || Math.max(probeInfo?.width || 1080, probeInfo?.height || 1920));
 }
-const PURE_STATUS_SPLINE_SCALE = "scale='if(gt(iw,ih),-2,trunc(min(1080,iw)/2)*2)':'if(gt(iw,ih),trunc(min(1080,ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int";
+const PURE_STATUS_SPLINE_SCALE = "scale='if(gt(iw,ih),-2,trunc(min(1080,iw)/2)*2)':'if(gt(iw,ih),trunc(min(1080,ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp";
 const IGH_DELIVERY_CAPTION = '✨ *Siap IGH (Story & Highlights HD)!* Simpan fail Document ini ke *Gallery / Photos* dahulu sebelum muat naik ke IG Story.';
 const USER_FRIENDLY_VIDEO_ERROR = '⚠️ Maaf, fail video ini tidak dapat dibaca atau rosak. Sila pastikan anda menghantar fail asal video daripada iPhone sebagai *Document* dan cuba semula.';
 
@@ -2675,7 +2678,7 @@ function buildColorAndScaleFilter(videoStream, targetShortSide = 1080, srcShortS
     const c = analyzeVideoColor(videoStream, srcShortSide, isHdr);
     const hasZscale = checkZscaleSupport(binPath);
     const shortCap = Number(targetShortSide || 1080);
-    const scaleExpr = `scale='if(gt(iw,ih),-2,trunc(min(${shortCap},iw)/2)*2)':'if(gt(iw,ih),trunc(min(${shortCap},ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int`;
+    const scaleExpr = `scale='if(gt(iw,ih),-2,trunc(min(${shortCap},iw)/2)*2)':'if(gt(iw,ih),trunc(min(${shortCap},ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp`;
 
     if (isHdr) {
         if (hasZscale) {
@@ -2707,7 +2710,7 @@ function buildColorAndScaleFilter(videoStream, targetShortSide = 1080, srcShortS
     return `${scaleExpr}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1`;
 }
 
-function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec }) {
+function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps = false, targetVideoKbps, maxKbps, fpsStr, segDurationSec }) {
     try {
         const width = Number(probeInfo?.width || 0);
         const height = Number(probeInfo?.height || 0);
@@ -2718,8 +2721,9 @@ function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peak
         const outBytes = (outputPath && fs.existsSync(outputPath)) ? fs.statSync(outputPath).size : 0;
         const safePeak = Number(peakFps || 0);
         const safeDur = Math.max(Number(segDurationSec || 0), 0);
+        const bfTag = usedPath === 'layer1-copy' ? 'copy' : ((isHighFps || safePeak >= 40) ? '0' : '2');
         console.log(
-            `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} dur=${safeDur.toFixed(1)}s color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv`
+            `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} bf=${bfTag} color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv dur=${safeDur.toFixed(1)}s`
         );
     } catch {}
 }
@@ -2727,8 +2731,8 @@ function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peak
 function computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, isIgh = false, isSplit = false) {
     const dur = Math.max(Number(segDurationSec || 0), 1);
     const targetMegaBytes = isSplit
-        ? 22.0
-        : (dur <= 20 ? 15.8 : Math.min(24.5, 15.8 + ((dur - 20) / 40) * 8.7));
+        ? 22.5
+        : (dur <= 20 ? 15.8 : Math.min(25.0, 15.8 + ((dur - 20) / 40) * 9.2));
     const totalBudgetKbps = Math.floor((targetMegaBytes * 1024 * 8) / dur);
     const audioKbps = hasAudio ? 160 : 0;
 
@@ -2739,9 +2743,9 @@ function computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, isIgh = fals
         return { targetMegaBytes, totalBudgetKbps, targetVideoKbps, maxKbps, bufsizeKbps };
     }
 
-    const targetVideoKbps = Math.max(3800, Math.min(isHighFps ? 10500 : 8500, Math.floor((totalBudgetKbps - audioKbps) * 0.94)));
-    const maxKbps = Math.min(isHighFps ? 13500 : 10500, Math.round(targetVideoKbps * 1.35));
-    const bufsizeKbps = maxKbps * 2;
+    const targetVideoKbps = Math.max(4000, Math.min(isHighFps ? 11000 : 8800, Math.floor((totalBudgetKbps - audioKbps) * 0.94)));
+    const maxKbps = Math.min(isHighFps ? 14500 : 11000, Math.round(targetVideoKbps * 1.35));
+    const bufsizeKbps = Math.round(maxKbps * 1.8);
     return { targetMegaBytes, totalBudgetKbps, targetVideoKbps, maxKbps, bufsizeKbps };
 }
 
@@ -2750,8 +2754,8 @@ function buildPureStatusFilterChain(binPath, isHDR, srcShortSide = 1080, probeIn
     const videoStream = probeInfo?.videoStream || probeInfo || {};
     const colorScale = buildColorAndScaleFilter(videoStream, 1080, srcShortSide, isHDR, binPath);
     const sharpFilter = srcShortSide >= 1800
-        ? (hasCas ? 'cas=strength=0.08:planes=1' : 'unsharp=3:3:0.20:3:3:0.0')
-        : (hasCas ? 'cas=strength=0.12:planes=1' : 'unsharp=3:3:0.30:3:3:0.0');
+        ? (hasCas ? 'cas=strength=0.06:planes=1' : 'unsharp=3:3:0.16:3:3:0.0')
+        : (hasCas ? 'cas=strength=0.10:planes=1' : 'unsharp=3:3:0.24:3:3:0.0');
     return `${colorScale},${sharpFilter},format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
@@ -2762,10 +2766,10 @@ function buildPureStatusFallbackVf(srcShortSide = 1080, probeInfo = null) {
 }
 
 function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null }) {
-    const x264Params = buildPureStatusX264Params();
+    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
-    const effBufsize = bufsizeKbps || (maxKbps * 2);
+    const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
     const a = [
         '-y',
         '-ignore_unknown',
@@ -2809,10 +2813,10 @@ function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, 
 }
 
 function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null }) {
-    const x264Params = buildPureStatusX264Params();
+    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
-    const effBufsize = bufsizeKbps || (maxKbps * 2);
+    const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
     const a = [
         '-y',
         '-ignore_unknown',
@@ -2882,11 +2886,12 @@ function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, aud
     return a;
 }
 
-function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, maxKbps, bufsizeKbps, startSec = null, clipDur = null }) {
-    const x264Params = buildPureStatusX264Params();
+function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps = null, maxKbps, bufsizeKbps, startSec = null, clipDur = null }) {
+    const effTargetKbps = targetVideoKbps || Math.round(Number(maxKbps || 6000) / 1.35);
+    const x264Params = buildPureStatusX264Params(isHighFps, effTargetKbps);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
-    const effBufsize = bufsizeKbps || (maxKbps * 2);
+    const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
     const a = [
         '-y',
         '-ignore_unknown',
@@ -3102,7 +3107,7 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo) {
             effectiveBitrateKbps <= 10500 &&
             avgFps > 0 &&
             rFps > 0 &&
-            Math.abs(avgFps - rFps) <= 0.15 &&
+            Math.abs(avgFps - rFps) <= 0.12 &&
             peakFps <= 65 &&
             Math.abs(vStart) <= 0.01 &&
             Math.abs(aStart) <= 0.01 &&
@@ -3407,8 +3412,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const { targetVideoKbps, maxKbps, bufsizeKbps } = computeTwoPassVbrSpec(effDur, isHighFps, hasValidAudio, false, false);
 
     const sharpFilter = srcShortSide >= 1800
-        ? (hasCas ? 'cas=strength=0.08:planes=1' : 'unsharp=3:3:0.20:3:3:0.0')
-        : (hasCas ? 'cas=strength=0.12:planes=1' : 'unsharp=3:3:0.30:3:3:0.0');
+        ? (hasCas ? 'cas=strength=0.06:planes=1' : 'unsharp=3:3:0.16:3:3:0.0')
+        : (hasCas ? 'cas=strength=0.10:planes=1' : 'unsharp=3:3:0.24:3:3:0.0');
     const cHdr = analyzeVideoColor(probeInfo?.videoStream || probeInfo, srcShortSide, false);
     const filterParts = [
         `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${cHdr.scaleInMatrix}:out_color_matrix=${isNativeHdr || !hasZscale ? cHdr.scaleInMatrix : 'bt709'}:in_range=${cHdr.scaleInRange}:out_range=tv`,
@@ -3429,7 +3434,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const fallbackVf = `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${cHdr.scaleInMatrix}:out_color_matrix=bt709:in_range=${cHdr.scaleInRange}:out_range=tv,setsar=1,format=yuv420p10le,setpts=PTS-STARTPTS`;
     const passLogPrefix = createPassLogPrefix('tthdr');
     const x265StatsPath = `${passLogPrefix}_x265.log`.replace(/\\/g, '/').replace(/:/g, '\\:');
-    const baseX265Params = `sao=0:open-gop=0:bframes=2:b-pyramid=0:ref=2:rc-lookahead=30:vbv-maxrate=${maxKbps}:vbv-bufsize=${bufsizeKbps}:vbv-init=0.9:aq-mode=1:aq-strength=0.80:qcomp=0.75:qpmin=14:deblock=-1,-1:psy-rd=1.15:psy-rdoq=1.00:rdoq-level=1:scenecut=40:keyint=${gop}:min-keyint=${keyintMin}:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
+    const hdrDeblock = targetVideoKbps < 4000 ? '0,0' : '-1,-1';
+    const baseX265Params = `sao=0:open-gop=0:bframes=${isHighFps ? 0 : 2}:b-pyramid=0:ref=${isHighFps ? 2 : 3}:rc-lookahead=32:vbv-maxrate=${maxKbps}:vbv-bufsize=${bufsizeKbps}:vbv-init=0.9:aq-mode=3:aq-strength=0.80:qcomp=0.72:qpmin=14:deblock=${hdrDeblock}:psy-rd=1.10:psy-rdoq=1.00:rdoq-level=1:scenecut=40:keyint=${gop}:min-keyint=${keyintMin}:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
 
     const buildPass1Args = () => {
         const a = [
