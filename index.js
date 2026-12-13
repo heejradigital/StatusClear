@@ -2595,12 +2595,13 @@ function getWaBaseSpec(probeOrFps) {
     };
 }
 
-function buildPureStatusX264Params(isHighFps = false, targetVideoKbps = 6000) {
+function buildPureStatusX264Params(isHighFps = false, targetVideoKbps = 6000, segDurationSec = 30) {
     const deblockVal = Number(targetVideoKbps || 0) < 4000 ? '0,0' : '-1,-1';
-    if (isHighFps) {
-        return `me=umh:subme=7:merange=32:trellis=1:bf=0:ref=2:weightp=1:rc-lookahead=32:vbv-init=0.9:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=14:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
+    const useZeroReorder = Boolean(isHighFps || Number(segDurationSec || 0) <= 30 || Number(targetVideoKbps || 0) >= 4800);
+    if (useZeroReorder) {
+        return `me=umh:subme=7:merange=32:trellis=1:bf=0:ref=2:weightp=1:rc-lookahead=32:aud=1:ipratio=1.25:vbv-init=0.75:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=16:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
     }
-    return `me=umh:subme=7:merange=32:trellis=1:bf=2:b-pyramid=none:b-adapt=1:ref=3:weightp=1:rc-lookahead=32:vbv-init=0.9:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=14:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
+    return `me=umh:subme=7:merange=32:trellis=1:bf=2:b-pyramid=none:b-adapt=1:ref=2:weightp=1:rc-lookahead=32:aud=1:ipratio=1.25:vbv-init=0.75:aq-mode=3:aq-strength=0.80:psy-rd=1.10,0.00:qcomp=0.72:qpmin=16:deblock=${deblockVal}:chroma_qp_offset=-3:nr=0:open-gop=0`;
 }
 function getSourceShortSide(probeInfo) {
     return Number(probeInfo?.shortSide || Math.min(probeInfo?.width || 1080, probeInfo?.height || 1920));
@@ -2721,7 +2722,8 @@ function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peak
         const outBytes = (outputPath && fs.existsSync(outputPath)) ? fs.statSync(outputPath).size : 0;
         const safePeak = Number(peakFps || 0);
         const safeDur = Math.max(Number(segDurationSec || 0), 0);
-        const bfTag = usedPath === 'layer1-copy' ? 'copy' : ((isHighFps || safePeak >= 40) ? '0' : '2');
+        const useZeroReorder = Boolean(isHighFps || safePeak >= 40 || safeDur <= 30 || Number(targetVideoKbps || 0) >= 4800);
+        const bfTag = usedPath === 'layer1-copy' ? 'copy' : (useZeroReorder ? '0' : '2');
         console.log(
             `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} bf=${bfTag} color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv dur=${safeDur.toFixed(1)}s`
         );
@@ -2765,8 +2767,9 @@ function buildPureStatusFallbackVf(srcShortSide = 1080, probeInfo = null) {
     return `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1,format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
-function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null }) {
-    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps);
+function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null, segDurationSec = null }) {
+    const effSegDur = Number(segDurationSec || clipDur || 30);
+    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps, effSegDur);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
     const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
@@ -2812,8 +2815,9 @@ function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, 
     return a;
 }
 
-function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null }) {
-    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps);
+function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null, segDurationSec = null }) {
+    const effSegDur = Number(segDurationSec || clipDur || 30);
+    const x264Params = buildPureStatusX264Params(isHighFps, targetVideoKbps, effSegDur);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
     const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
@@ -2879,16 +2883,17 @@ function buildPureStatusPass2Args({ inputPath, outputPath, videoStreamIndex, aud
         '-muxdelay', '0',
         '-muxpreload', '0',
         '-brand', 'mp42',
-        '-movflags', '+faststart',
+        '-movflags', '+faststart+write_colr',
         '-threads', '0',
         outputPath
     );
     return a;
 }
 
-function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps = null, maxKbps, bufsizeKbps, startSec = null, clipDur = null }) {
+function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps = null, maxKbps, bufsizeKbps, startSec = null, clipDur = null, segDurationSec = null }) {
     const effTargetKbps = targetVideoKbps || Math.round(Number(maxKbps || 6000) / 1.35);
-    const x264Params = buildPureStatusX264Params(isHighFps, effTargetKbps);
+    const effSegDur = Number(segDurationSec || clipDur || 30);
+    const x264Params = buildPureStatusX264Params(isHighFps, effTargetKbps, effSegDur);
     const effGop = Number(gop || (isHighFps ? 60 : 30));
     const effKeyintMin = Number(keyintMin || Math.round(effGop / 2));
     const effBufsize = bufsizeKbps || Math.round(maxKbps * 1.8);
@@ -2952,7 +2957,7 @@ function buildPureStatusFallbackEncodeArgs({ inputPath, outputPath, videoStreamI
         '-muxdelay', '0',
         '-muxpreload', '0',
         '-brand', 'mp42',
-        '-movflags', '+faststart',
+        '-movflags', '+faststart+write_colr',
         '-threads', '0',
         outputPath
     );
@@ -2973,7 +2978,7 @@ function buildStrictRemuxArgs({ inputPath, outputPath, videoStreamIndex, audioSt
         '-map_chapters', '-1',
         '-c', 'copy',
         '-brand', 'mp42',
-        '-movflags', '+faststart',
+        '-movflags', '+faststart+write_colr',
         outputPath
     ];
 }
@@ -3000,21 +3005,21 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
 
     const pass1Args = buildPureStatusPass1Args({
         inputPath, videoStreamIndex, vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur, segDurationSec
     });
     const pass2Args = buildPureStatusPass2Args({
         inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur, segDurationSec
     });
     const fallbackArgs = buildPureStatusFallbackEncodeArgs({
         inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: fallbackVf, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        maxKbps, bufsizeKbps, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, startSec, clipDur, segDurationSec
     });
 
     const usedPath = await runFfmpegTwoPassWithFallback(binPath, pass1Args, pass2Args, fallbackArgs, outputPath, passLogPrefix, 360000, 'FFmpeg IGH');
-    logEncodeStats({ mode: 'IGH', usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
+    logEncodeStats({ mode: 'IGH', usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
 }
 
 async function enhanceIghPhoto(inputPath, outputPath, binPath) {
@@ -3109,9 +3114,9 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo) {
             rFps > 0 &&
             Math.abs(avgFps - rFps) <= 0.12 &&
             peakFps <= 65 &&
-            Math.abs(vStart) <= 0.01 &&
-            Math.abs(aStart) <= 0.01 &&
-            Math.abs(vStart - aStart) <= 0.01 &&
+            Math.abs(vStart) <= 0.003 &&
+            Math.abs(aStart) <= 0.003 &&
+            Math.abs(vStart - aStart) <= 0.003 &&
             isCleanAudio
         );
     } catch {
@@ -3245,22 +3250,22 @@ async function transcodeWaStatusVideo(inputPath, outputPath, binPath, probeInfo)
 
     const pass1Args = buildPureStatusPass1Args({
         inputPath, videoStreamIndex, vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, segDurationSec
     });
     const pass2Args = buildPureStatusPass2Args({
         inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, segDurationSec
     });
     const fallbackArgs = buildPureStatusFallbackEncodeArgs({
         inputPath, outputPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: fallbackVf, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        maxKbps, bufsizeKbps
+        targetVideoKbps, maxKbps, bufsizeKbps, segDurationSec
     });
 
     const usedPath = await runFfmpegTwoPassWithFallback(binPath, pass1Args, pass2Args, fallbackArgs, outputPath, passLogPrefix, 360000, 'FFmpeg WA');
     incrementStat('videosProcessed');
-    logEncodeStats({ mode: 'WA', usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
+    logEncodeStats({ mode: 'WA', usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
     return { is4K: false, resLabel: '1080p', targetFps, crfVal: usedPath === '2pass-vbr' ? `2pass(${targetVideoKbps}k)` : '16', maxRate: `${maxKbps}k`, audioCopied: false };
 }
 
@@ -3285,21 +3290,21 @@ async function transcodeWaSplitPart(inputPath, partPath, binPath, probeInfo, sta
 
     const pass1Args = buildPureStatusPass1Args({
         inputPath, videoStreamIndex, vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur, segDurationSec
     });
     const pass2Args = buildPureStatusPass2Args({
         inputPath, outputPath: partPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec, clipDur, segDurationSec
     });
     const fallbackArgs = buildPureStatusFallbackEncodeArgs({
         inputPath, outputPath: partPath, videoStreamIndex, audioStreamIndex, hasAudio,
         vfStr: fallbackVf, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        maxKbps, bufsizeKbps, startSec, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, startSec, clipDur, segDurationSec
     });
 
     const usedPath = await runFfmpegTwoPassWithFallback(binPath, pass1Args, pass2Args, fallbackArgs, partPath, passLogPrefix, 360000, 'FFmpeg WASPLIT');
-    logEncodeStats({ mode: 'WASPLIT', usedPath, probeInfo, inputPath, outputPath: partPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
+    logEncodeStats({ mode: 'WASPLIT', usedPath, probeInfo, inputPath, outputPath: partPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec });
     return { is4K: false, resLabel: '1080p', targetFps, crfVal: usedPath === '2pass-vbr' ? `2pass(${targetVideoKbps}k)` : '16', maxRate: `${maxKbps}k` };
 }
 
@@ -3371,26 +3376,26 @@ async function transcodeTikTokVideo(inputPath, outputPath, binPath, sourceFps, i
 
     const pass1Args = buildPureStatusPass1Args({
         inputPath, videoStreamIndex, vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, clipDur, segDurationSec: effDur
     });
     const pass2Args = buildPureStatusPass2Args({
         inputPath, outputPath, videoStreamIndex,
         audioStreamIndex: hasValidAudio ? Number(audioStreamIndex) : null,
         hasAudio: hasValidAudio,
         vfStr: vfChain, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, clipDur, segDurationSec: effDur
     });
     const fallbackArgs = buildPureStatusFallbackEncodeArgs({
         inputPath, outputPath, videoStreamIndex,
         audioStreamIndex: hasValidAudio ? Number(audioStreamIndex) : null,
         hasAudio: hasValidAudio,
         vfStr: fallbackVf, fpsStr, gop, keyintMin, isHighFps, h264Level,
-        maxKbps, bufsizeKbps, clipDur
+        targetVideoKbps, maxKbps, bufsizeKbps, clipDur, segDurationSec: effDur
     });
 
     const usedPath = await runFfmpegTwoPassWithFallback(binPath, pass1Args, pass2Args, fallbackArgs, outputPath, passLogPrefix, 360000, 'FFmpeg TikTok');
     incrementStat('videosProcessed');
-    logEncodeStats({ mode: 'TT', usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec: effDur });
+    logEncodeStats({ mode: 'TT', usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec: effDur });
 }
 
 async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps, sourceTransfer = '', maxDurationSec = 90, audioStreamIndex = null, probeInfo = null) {
@@ -3435,7 +3440,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const passLogPrefix = createPassLogPrefix('tthdr');
     const x265StatsPath = `${passLogPrefix}_x265.log`.replace(/\\/g, '/').replace(/:/g, '\\:');
     const hdrDeblock = targetVideoKbps < 4000 ? '0,0' : '-1,-1';
-    const baseX265Params = `sao=0:open-gop=0:bframes=${isHighFps ? 0 : 2}:b-pyramid=0:ref=${isHighFps ? 2 : 3}:rc-lookahead=32:vbv-maxrate=${maxKbps}:vbv-bufsize=${bufsizeKbps}:vbv-init=0.9:aq-mode=3:aq-strength=0.80:qcomp=0.72:qpmin=14:deblock=${hdrDeblock}:psy-rd=1.10:psy-rdoq=1.00:rdoq-level=1:scenecut=40:keyint=${gop}:min-keyint=${keyintMin}:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
+    const hdrZeroReorder = Boolean(isHighFps || effDur <= 30 || targetVideoKbps >= 4800);
+    const baseX265Params = `sao=0:open-gop=0:bframes=${hdrZeroReorder ? 0 : 2}:b-pyramid=0:ref=2:rc-lookahead=32:aud=1:vbv-maxrate=${maxKbps}:vbv-bufsize=${bufsizeKbps}:vbv-init=0.75:aq-mode=3:aq-strength=0.80:qcomp=0.72:qpmin=16:deblock=${hdrDeblock}:psy-rd=1.10:psy-rdoq=1.00:rdoq-level=1:scenecut=40:keyint=${gop}:min-keyint=${keyintMin}:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=${activeTransfer}:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`;
 
     const buildPass1Args = () => {
         const a = [
@@ -3528,8 +3534,8 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
             '-muxdelay', '0',
             '-muxpreload', '0',
             '-brand', 'mp42',
-            '-movflags', '+faststart',
-            '-threads', '2',
+            '-movflags', '+faststart+write_colr',
+            '-threads', '0',
             outputPath
         );
         return a;
@@ -3546,7 +3552,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
         'FFmpeg TikTok HDR10+'
     );
     incrementStat('videosProcessed');
-    logEncodeStats({ mode: 'TTHDR', usedPath, probeInfo, inputPath, outputPath, peakFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec: effDur });
+    logEncodeStats({ mode: 'TTHDR', usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec: effDur });
 }
 
 async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
