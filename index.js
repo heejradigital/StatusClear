@@ -1655,7 +1655,17 @@ async function deleteMediaMessagesForMe(jid, messagesToDelete, delayMs = 5000) {
         for (let i = 0; i < validMsgs.length; i++) {
             const m = validMsgs[i];
             try {
-                const ts = Number(m.messageTimestamp) || Math.floor(Date.now() / 1000);
+                const rawTs = m.messageTimestamp;
+                let ts = 0;
+                if (rawTs && typeof rawTs.toNumber === 'function') {
+                    ts = rawTs.toNumber();
+                } else if (rawTs && typeof rawTs === 'object' && rawTs.low !== undefined) {
+                    ts = Number(rawTs.low);
+                } else {
+                    ts = Number(rawTs);
+                }
+                if (!ts || isNaN(ts)) ts = Math.floor(Date.now() / 1000);
+
                 const normalizedKey = {
                     id: m.key.id,
                     remoteJid: m.key.remoteJid || jid,
@@ -1675,7 +1685,12 @@ async function deleteMediaMessagesForMe(jid, messagesToDelete, delayMs = 5000) {
                 if (typeof sentMessageStore !== 'undefined' && sentMessageStore.has(m.key.id)) {
                     sentMessageStore.delete(m.key.id);
                 }
-            } catch {}
+            } catch (delErr) {
+                console.warn(`[Auto-Delete ForMe Error] (${jid}):`, delErr?.message || delErr);
+                if (typeof pushWaDebugLog === 'function') {
+                    pushWaDebugLog('deleteForMe.error', `${jid}: ${delErr?.message || delErr}`);
+                }
+            }
             if (i < validMsgs.length - 1) {
                 await new Promise(r => setTimeout(r, 150));
             }
