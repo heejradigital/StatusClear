@@ -8288,7 +8288,7 @@ async function startBot() {
             const isDirectImage = !!inner.imageMessage;
             const docMsg = inner.documentMessage || inner.documentWithCaptionMessage?.message?.documentMessage;
             const docMime = (docMsg?.mimetype || '').toLowerCase().split(';')[0].trim();
-            const docFileName = (docMsg?.fileName || '').trim();
+            const docFileName = (docMsg?.fileName || docMsg?.title || '').trim();
             const docExt = path.extname(docFileName).toLowerCase();
 
             const VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.3gp']);
@@ -8296,6 +8296,9 @@ async function startBot() {
             const MIME_TO_VIDEO_EXT = {
                 'video/mp4': '.mp4',
                 'video/quicktime': '.mov',
+                'application/quicktime': '.mov',
+                'application/x-quicktimeplayer': '.mov',
+                'application/mp4': '.mp4',
                 'video/x-m4v': '.m4v',
                 'video/x-matroska': '.mkv',
                 'video/x-msvideo': '.avi',
@@ -8305,8 +8308,7 @@ async function startBot() {
                 'video/3gpp2': '.3gp'
             };
 
-            const isDocVideo = !!docMsg && (docMime.startsWith('video/') || VIDEO_EXTS.has(docExt));
-            const isHeicDoc = !!docMsg && !isDocVideo && (
+            const isHeicDoc = !!docMsg && (
                 docExt === '.heic' ||
                 docExt === '.heif' ||
                 docMime === 'image/heic' ||
@@ -8314,9 +8316,21 @@ async function startBot() {
                 docMime.startsWith('image/heic') ||
                 docMime.startsWith('image/heif')
             );
-            const isDocImage = !!docMsg && !isDocVideo && (docMime.startsWith('image/') || IMAGE_EXTS.has(docExt));
+            const isDocImage = !!docMsg && (docMime.startsWith('image/') || IMAGE_EXTS.has(docExt));
+            const isOctetVideoFallback = !!docMsg && !isDocImage && !isHeicDoc && !docExt && (docMime === 'application/octet-stream' || docMime === '');
+            const isDocVideo = !!docMsg && !isDocImage && !isHeicDoc && (
+                docMime.startsWith('video/') ||
+                docMime === 'application/quicktime' ||
+                docMime === 'application/x-quicktimeplayer' ||
+                docMime === 'application/mp4' ||
+                VIDEO_EXTS.has(docExt) ||
+                isOctetVideoFallback
+            );
 
             if (!isDirectImage && !isDocVideo && !isDocImage) {
+                if (docMsg) {
+                    pushWaDebugLog('doc.skip', `jid=${remoteJid} mime=${docMime || 'none'} file=${docFileName || 'none'}`);
+                }
                 continue;
             }
 
