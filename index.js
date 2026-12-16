@@ -1375,40 +1375,60 @@ function isSignalSessionError(err) {
     return /bad mac|messagecountererror|no matching sessions|sessionerror|invalid mac|failed to decrypt/i.test(msg);
 }
 
-function purgeUserSignalSessions(targetIdentifier) {
-    if (!AUTH_DIR || !fs.existsSync(AUTH_DIR)) return 0;
+const signalStubTracker = new Map();
+async function purgeUserSignalSessions(targetIdentifier) {
     const raw = String(targetIdentifier || '').split('@')[0].split(':')[0].trim();
     const cleanPhone = normalizeIdentifier(raw) || raw.replace(/\D/g, '');
-    if (!cleanPhone) return 0;
+    const rawDigits = raw.replace(/\D/g, '');
+    if (!cleanPhone && !rawDigits) return 0;
 
-    const prefixes = new Set([cleanPhone]);
+    const prefixes = new Set([cleanPhone, rawDigits].filter(Boolean));
     try {
         const users = loadUsers();
-        const u = users[cleanPhone] || Object.values(users).find(x => x.phone === cleanPhone || x.lid === cleanPhone);
+        const u = users[cleanPhone] || users[rawDigits] || Object.values(users).find(x => x && (x.phone === cleanPhone || x.lid === cleanPhone || x.lid === rawDigits));
         if (u) {
             if (u.phone) prefixes.add(String(u.phone).replace(/\D/g, ''));
             if (u.lid) prefixes.add(String(u.lid).replace(/\D/g, ''));
         }
     } catch {}
 
+    const sessionKeysToClear = {};
+    for (const p of prefixes) {
+        if (!p) continue;
+        sessionKeysToClear[`${p}.0`] = null;
+        sessionKeysToClear[`${p}_1.0`] = null;
+        sessionKeysToClear[`${p}_2.0`] = null;
+    }
+
     let deleted = 0;
     try {
-        const files = fs.readdirSync(AUTH_DIR);
-        for (const f of files) {
-            if (!/^session-.*\.json$/i.test(f)) continue;
-            const matchesTarget = Array.from(prefixes).some(p => p && f.includes(`session-${p}`));
-            if (matchesTarget) {
-                try {
-                    fs.unlinkSync(path.join(AUTH_DIR, f));
-                    deleted++;
-                } catch {}
+        if (AUTH_DIR && fs.existsSync(AUTH_DIR)) {
+            const files = fs.readdirSync(AUTH_DIR);
+            for (const f of files) {
+                if (!/^session-.*\.json$/i.test(f)) continue;
+                const matchesTarget = Array.from(prefixes).some(p => p && f.includes(`session-${p}`));
+                if (matchesTarget) {
+                    const sessionId = f.replace(/^session-/i, '').replace(/\.json$/i, '');
+                    if (sessionId) sessionKeysToClear[sessionId] = null;
+                    try {
+                        fs.unlinkSync(path.join(AUTH_DIR, f));
+                        deleted++;
+                    } catch {}
+                }
             }
         }
     } catch (err) {
         console.error('[Purge Signal Session Error]:', err.message);
     }
-    if (deleted > 0) {
-        console.log(`[Signal Recovery] Purged ${deleted} corrupted session file(s) for ${cleanPhone}.`);
+
+    try {
+        if (currentSock?.authState?.keys && typeof currentSock.authState.keys.set === 'function' && Object.keys(sessionKeysToClear).length > 0) {
+            await currentSock.authState.keys.set({ session: sessionKeysToClear });
+        }
+    } catch {}
+
+    if (deleted > 0 || Object.keys(sessionKeysToClear).length > 0) {
+        console.log(`[Signal Recovery] Purged ${deleted} file(s) + RAM cache for ${cleanPhone || rawDigits}.`);
     }
     return deleted;
 }
@@ -3818,6 +3838,8 @@ function unwrapMessage(msg) {
         if (m.viewOnceMessageV2?.message) { m = m.viewOnceMessageV2.message; continue; }
         if (m.viewOnceMessageV2Extension?.message) { m = m.viewOnceMessageV2Extension.message; continue; }
         if (m.editedMessage?.message) { m = m.editedMessage.message; continue; }
+        if (m.associatedChildMessage?.message) { m = m.associatedChildMessage.message; continue; }
+        if (m.documentWithCaptionMessage?.message) { m = m.documentWithCaptionMessage.message; continue; }
         break;
     }
     return m;
@@ -6775,9 +6797,24 @@ async function startBot() {
                 if (/bad mac|messagecountererror|no matching sessions|sessionerror|ciphertext/i.test(stubJoined) || msg.messageStubType === 2) {
                     const stubJid = msg.key?.remoteJid || '';
                     if (stubJid && !stubJid.endsWith('@g.us')) {
-                        console.warn(`[Signal Decrypt Stub] ${stubJid}: ${stubJoined || 'CIPHERTEXT'} — auto-purging corrupted session...`);
-                        purgeUserSignalSessions(stubJid);
-                        if (msg.key?.remoteJidAlt) purgeUserSignalSessions(msg.key.remoteJidAlt);
+                        console.warn(`[Signal Decrypt Stub] ${stubJid}: ${stubJoined || 'CIPHERTEXT'} — auto-purging corrupted session (disk + RAM)...`);
+                        await purgeUserSignalSessions(stubJid);
+                        if (msg.key?.remoteJidAlt) await purgeUserSignalSessions(msg.key.remoteJidAlt);
+                        const nowMs = Date.now();
+                        const st = signalStubTracker.get(stubJid) || { count: 0, lastAssertAt: 0, lastWarnAt: 0 };
+                        st.count = (nowMs - (st.lastSeenAt || 0) < 45000) ? (st.count + 1) : 1;
+                        st.lastSeenAt = nowMs;
+                        if (nowMs - st.lastAssertAt > 15000 && typeof sock.assertSessions === 'function') {
+                            st.lastAssertAt = nowMs;
+                            sock.assertSessions([stubJid], true).catch(() => {});
+                        }
+                        if (st.count >= 2 && nowMs - st.lastWarnAt > 60000) {
+                            st.lastWarnAt = nowMs;
+                            sendCachedMessage(sock, stubJid, {
+                                text: '🔄 Sesi keselamatan chat anda baru sahaja disegarkan. Sila hantar semula gambar atau video anda sekarang.'
+                            }).catch(() => {});
+                        }
+                        signalStubTracker.set(stubJid, st);
                     }
                 }
             }
