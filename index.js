@@ -106,10 +106,31 @@ function getPrimaryAdminJid() {
 async function notifyAdmins(sock, text) {
     if (!sock || !text) return;
     const primaryJid = getPrimaryAdminJid();
+    let deliveredPrimary = false;
     try {
         await sendCachedMessage(sock, primaryJid, { text });
+        deliveredPrimary = true;
     } catch (err) {
-        console.error(`[ADMIN -> PRIMARY ${PRIMARY_ADMIN}] Gagal hantar notifikasi:`, err.message);
+        console.error(`[ADMIN -> PRIMARY ${PRIMARY_ADMIN}] Gagal hantar ke ${primaryJid}:`, err.message);
+    }
+    if (!deliveredPrimary) {
+        try {
+            const users = loadUsers();
+            const adminRec = users[PRIMARY_ADMIN] || Object.values(users).find(u => u && u.phone === PRIMARY_ADMIN);
+            const fallbackJids = Array.from(new Set([
+                adminRec?.jid,
+                adminRec?.altJid,
+                adminRec?.lid ? `${adminRec.lid}@lid` : null,
+                '68225740046362@lid'
+            ].filter(j => j && j !== primaryJid)));
+            for (const fJid of fallbackJids) {
+                try {
+                    await sendCachedMessage(sock, fJid, { text });
+                    deliveredPrimary = true;
+                    break;
+                } catch {}
+            }
+        } catch {}
     }
     for (const extra of EXTRA_ADMINS) {
         if (extra && extra !== PRIMARY_ADMIN) {
@@ -940,15 +961,54 @@ function loadUsers() {
             } catch {}
         }
 
-        // 4. Muat dari users.json kekal dalam Volume (sumber utama mutakhir)
+        // 4. Muat dari users.json kekal dalam Volume (sumber utama mutakhir, lindungi rekod ACTIVE)
         if (fs.existsSync(PERSISTENT_USERS_FILE)) {
             try {
                 const persistentUsers = JSON.parse(fs.readFileSync(PERSISTENT_USERS_FILE, 'utf8'));
                 for (const [k, v] of Object.entries(persistentUsers)) {
                     const p = normalizeIdentifier(v.phone || k);
                     if (p) {
-                        merged[p] = { ...merged[p], ...v, phone: p };
-                        if (v.lid) merged[normalizeIdentifier(v.lid)] = merged[p];
+                        const existing = merged[p];
+                        const incomingIsActive = !!(
+                            (v.waExpiredAt && v.waExpiredAt > Date.now()) ||
+                            (v.expiredAt && v.expiredAt > Date.now()) ||
+                            (v.subscriptionExpiry && v.subscriptionExpiry > Date.now()) ||
+                            v.status === 'ACTIVE'
+                        );
+                        const existingIsActive = !!(
+                            existing && (
+                                (existing.waExpiredAt && existing.waExpiredAt > Date.now()) ||
+                                (existing.expiredAt && existing.expiredAt > Date.now()) ||
+                                (existing.subscriptionExpiry && existing.subscriptionExpiry > Date.now()) ||
+                                existing.status === 'ACTIVE'
+                            )
+                        );
+                        if (existingIsActive && !incomingIsActive) {
+                            merged[p] = {
+                                ...v,
+                                ...existing,
+                                phone: p,
+                                lid: existing.lid || v.lid || null,
+                                jid: existing.jid || v.jid || null,
+                                altJid: existing.altJid || v.altJid || null
+                            };
+                        } else {
+                            merged[p] = { ...existing, ...v, phone: p };
+                        }
+                        if (v.lid) {
+                            const cleanLid = normalizeIdentifier(v.lid);
+                            const existingLid = merged[cleanLid];
+                            const existingLidActive = !!(
+                                existingLid && (
+                                    (existingLid.waExpiredAt && existingLid.waExpiredAt > Date.now()) ||
+                                    (existingLid.expiredAt && existingLid.expiredAt > Date.now()) ||
+                                    (existingLid.subscriptionExpiry && existingLid.subscriptionExpiry > Date.now())
+                                )
+                            );
+                            if (!existingLidActive || incomingIsActive || existingIsActive) {
+                                merged[cleanLid] = merged[p];
+                            }
+                        }
                     }
                 }
             } catch {}
@@ -1019,6 +1079,129 @@ function isLikelyRealPhoneDigits(val) {
     if (!digits || String(val || '').startsWith('tg_') || String(val || '').endsWith('@lid')) return false;
     if (/^60\d{8,11}$/.test(digits)) return true;
     return digits.length >= 9 && digits.length <= 13;
+}
+
+let expirySchedulerRunning = false;
+async function runSubscriptionExpiryScheduler() {
+    if (expirySchedulerRunning || isShuttingDown) return;
+    expirySchedulerRunning = true;
+    try {
+        const users = loadUsers();
+        const now = Date.now();
+        const oneDayMs = 24 * 60 * 60 * 1000;
+        const maxExpiredWindowMs = 7 * 24 * 60 * 60 * 1000;
+        const seenPhones = new Set();
+        let changed = false;
+
+        for (const u of Object.values(users)) {
+            if (!u || !u.phone || seenPhones.has(u.phone)) continue;
+            seenPhones.add(u.phone);
+            if (isSuperAdminNumber(u.phone)) continue;
+
+            normalizeUserTiers(u);
+            const expMs = Number(u.waExpiredAt || u.expiredAt || u.subscriptionExpiry || 0);
+            if (!expMs || isNaN(expMs)) continue;
+
+            const msLeft = expMs - now;
+            const displayName = u.name || u.phone;
+            const expDateStr = new Date(expMs).toLocaleDateString('ms-MY', {
+                day: '2-digit', month: '2-digit', year: 'numeric'
+            });
+            const isTgOnly = String(u.phone).startsWith('tg_');
+            const targetJid = u.jid || u.altJid || (u.lid ? `${u.lid}@lid` : `${u.phone}@s.whatsapp.net`);
+
+            // 1. Peringatan 1 hari sebelum tamat tempoh (0 < baki <= 24 jam)
+            if (msLeft > 0 && msLeft <= oneDayMs && u.reminded1DayForExp !== expMs) {
+                const reminderText =
+                    `⏰ *PERINGATAN LANGGANAN TAMAT ESOK*\n\n` +
+                    `Hai *${displayName}*, langganan *${BOT_NAME}* anda akan tamat pada *${expDateStr}* (lagi 1 hari).\n\n` +
+                    `Sila buat langganan baharu (*RM11.99 / 30 Hari — Unlimited HD*) supaya akses video & photo tanpa had anda tidak terputus.\n\n` +
+                    `Taip *subs* untuk terus melanggan, atau tunggu pautan pembayaran automatik yang akan dihantar esok.`;
+                let sent = false;
+                if (!isTgOnly && currentSock && currentSock.user) {
+                    try {
+                        await sendCachedMessage(currentSock, targetJid, { text: reminderText });
+                        sent = true;
+                    } catch {
+                        if (targetJid !== `${u.phone}@s.whatsapp.net`) {
+                            try {
+                                await sendCachedMessage(currentSock, `${u.phone}@s.whatsapp.net`, { text: reminderText });
+                                sent = true;
+                            } catch {}
+                        }
+                    }
+                }
+                if (u.telegramChatId && TELEGRAM_BOT_TOKEN) {
+                    await sendTelegramMessage(u.telegramChatId, reminderText.replace(/\*/g, '')).catch(() => {});
+                    sent = true;
+                }
+                if (sent) {
+                    u.reminded1DayForExp = expMs;
+                    u.reminded3Days = true;
+                    changed = true;
+                    console.log(`[Expiry Reminder 1-Day] Dihantar ke ${u.phone} (tamat ${expDateStr})`);
+                }
+            }
+
+            // 2. Esoknya / selepas tamat tempoh: jana pautan CHIP baharu dan hantar terus ke pengguna
+            if (msLeft <= 0 && (now - expMs) <= maxExpiredWindowMs && u.renewalLinkSentForExp !== expMs) {
+                let checkoutUrl = `${PUBLIC_BASE_URL}/?phone=${encodeURIComponent(u.phone)}`;
+                try {
+                    if (CHIP_BRAND_ID && CHIP_API_KEY) {
+                        const checkout = await createChipCheckout({
+                            userKey: u.phone,
+                            phone: u.phone,
+                            formattedName: displayName,
+                            planType: 'WA',
+                            planTitle: 'WhatsApp Status HD (30 Hari)',
+                            amountRM: '11.99',
+                            days: 30,
+                            platform: isTgOnly ? 'telegram' : 'whatsapp'
+                        });
+                        if (checkout && checkout.url) checkoutUrl = checkout.url;
+                    }
+                } catch (chipErr) {
+                    console.warn(`[Renewal Link CHIP Fallback] ${u.phone}:`, chipErr.message);
+                }
+
+                const renewText =
+                    `🔄 *LANGGANAN ${BOT_NAME.toUpperCase()} TAMAT TEMPOH*\n\n` +
+                    `Hai *${displayName}*, langganan anda telah tamat pada *${expDateStr}*.\n\n` +
+                    `Untuk aktifkan semula akses *Unlimited Video & Photo HD (RM11.99 / 30 Hari)*, klik pautan pembayaran di bawah:\n${checkoutUrl}\n\n` +
+                    `_Akses anda akan aktif serta-merta selepas pembayaran disahkan._`;
+                let sent = false;
+                if (!isTgOnly && currentSock && currentSock.user) {
+                    try {
+                        await sendCachedMessage(currentSock, targetJid, { text: renewText });
+                        sent = true;
+                    } catch {
+                        if (targetJid !== `${u.phone}@s.whatsapp.net`) {
+                            try {
+                                await sendCachedMessage(currentSock, `${u.phone}@s.whatsapp.net`, { text: renewText });
+                                sent = true;
+                            } catch {}
+                        }
+                    }
+                }
+                if (u.telegramChatId && TELEGRAM_BOT_TOKEN) {
+                    await sendTelegramMessage(u.telegramChatId, renewText.replace(/\*/g, '')).catch(() => {});
+                    sent = true;
+                }
+                if (sent) {
+                    u.renewalLinkSentForExp = expMs;
+                    if (u.status === 'ACTIVE') u.status = 'EXPIRED';
+                    changed = true;
+                    console.log(`[Expiry Renewal Link] Dihantar ke ${u.phone} (${checkoutUrl})`);
+                }
+            }
+        }
+
+        if (changed) saveUsers(users);
+    } catch (err) {
+        console.error('[runSubscriptionExpiryScheduler Error]:', err.message);
+    } finally {
+        expirySchedulerRunning = false;
+    }
 }
 
 // Penyelarasan Menyeluruh LID Ahli Aktif Menggunakan WhatsApp Server
@@ -4000,6 +4183,8 @@ async function processCompletedPayment({ paymentId, referenceNumber, customerNam
             normalizeUserTiers(targetUser);
             targetUser.status = 'ACTIVE';
             targetUser.reminded3Days = false;
+            targetUser.reminded1DayForExp = null;
+            targetUser.renewalLinkSentForExp = null;
             targetUser.refSentToExisting = true;
             if (!targetUser.refCode) {
                 targetUser.refCode = generateReferralCode(targetUser.name, users);
@@ -5311,6 +5496,20 @@ async function syncChipInAsiaPurchases() {
                         if (targetExpiry > Date.now()) u.status = 'ACTIVE';
                         restored += 1;
                         changed = true;
+                        const processed = loadProcessedPayments();
+                        if (p.id && !processed.has(p.id) && currentSock) {
+                            markPaymentProcessed(p.id);
+                            const amtStr = ((Number(p.purchase?.total ?? p.payment?.amount ?? 1199)) / 100).toFixed(2);
+                            const expStr = new Date(targetExpiry).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                            notifyAdmins(
+                                currentSock,
+                                `✓ *Notifikasi Jualan Wasap Clear (CHIP Sync)*\n\n` +
+                                `• Pelanggan: *${u.name}* (${u.phone})\n` +
+                                `• Pelan: *WhatsApp Status HD* (+30 Hari)\n` +
+                                `• Jumlah: *RM ${amtStr}*\n` +
+                                `• Tamat tempoh: ${expStr}`
+                            ).catch(() => {});
+                        }
                     }
                 }
             }
@@ -6399,6 +6598,8 @@ let isStartingBot = false;
 let reconnectTimer = null;
 let reconnectBackoffMs = 5000;
 let hitpayPollerStarted = false;
+let chipPollerStarted = false;
+let expirySchedulerStarted = false;
 
 async function startBot() {
     if (isShuttingDown || isStartingBot) return;
@@ -6456,11 +6657,21 @@ async function startBot() {
     currentSock = sock;
     ensureHttpServer();
 
-    // Auto-Sync Watchdog: Periksa bayaran HitPay secara berkala (daftar sekali sahaja)
+    // Auto-Sync Watchdog: Periksa bayaran HitPay & CHIP secara berkala (daftar sekali sahaja)
     if (HITPAY_API_KEY && !hitpayPollerStarted) {
         hitpayPollerStarted = true;
         setTimeout(() => syncHitPayPayments(), 8000);
         setInterval(() => syncHitPayPayments(), 60000);
+    }
+    if (CHIP_API_KEY && !chipPollerStarted) {
+        chipPollerStarted = true;
+        setTimeout(() => fetchChipDashboardData(true).catch(() => {}), 12000);
+        setInterval(() => fetchChipDashboardData(true).catch(() => {}), 60000);
+    }
+    if (!expirySchedulerStarted) {
+        expirySchedulerStarted = true;
+        setTimeout(() => runSubscriptionExpiryScheduler().catch(() => {}), 25000);
+        setInterval(() => runSubscriptionExpiryScheduler().catch(() => {}), 30 * 60 * 1000);
     }
 
     sock.ev.on('creds.update', saveCreds);
@@ -6634,7 +6845,7 @@ async function startBot() {
             const phone = rawDigits ? normalizeIdentifier(rawDigits) : '';
 
             const users = loadUsers();
-            let user = (phone && users[phone]) || findUserRecord(users, remoteJid, resolvedPnJid || altJid) || users[phone];
+            let user = findUserRecord(users, remoteJid, resolvedPnJid || altJid) || (phone && users[phone]) || null;
             if (user && remoteJid.endsWith('@lid')) {
                 const cleanLid = normalizeIdentifier(remoteJid.split('@')[0].split(':')[0]);
                 if (cleanLid && (!user.lid || users[cleanLid] !== user)) {
@@ -6688,6 +6899,13 @@ async function startBot() {
                             const [waUser] = await sock.onWhatsApp(checkJid).catch(() => []);
                             if (waUser && waUser.lid) {
                                 const cleanLid = normalizeIdentifier(waUser.lid);
+                                const prevLidRec = users[cleanLid];
+                                if (prevLidRec && prevLidRec !== u && !hasAnyAccess(prevLidRec, false)) {
+                                    if (!u.referredBy && prevLidRec.referredBy) {
+                                        u.referredBy = prevLidRec.referredBy;
+                                        u.referredByCode = prevLidRec.referredByCode || null;
+                                    }
+                                }
                                 u.lid = cleanLid;
                                 users[cleanLid] = u;
                                 if (cleanLid === phone || cleanLid === normalizeIdentifier(remoteJid)) {
@@ -6887,6 +7105,8 @@ async function startBot() {
                         normalizeUserTiers(targetUser);
                         targetUser.status = 'ACTIVE';
                         targetUser.reminded3Days = false;
+            targetUser.reminded1DayForExp = null;
+            targetUser.renewalLinkSentForExp = null;
                         targetUser.refSentToExisting = true;
                         if (!targetUser.refCode) {
                             targetUser.refCode = generateReferralCode(targetUser.name, users);
