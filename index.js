@@ -159,25 +159,31 @@ const PERSISTENT_STATS_FILE = path.join(AUTH_DIR, 'stats.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 
 // Pembersihan Direktori Sementara Semasa Pelancaran Bot
-if (fs.existsSync(TEMP_DIR)) {
-    try {
-        const leftoverFiles = fs.readdirSync(TEMP_DIR);
-        for (const file of leftoverFiles) {
-            try { fs.unlinkSync(path.join(TEMP_DIR, file)); } catch {}
-        }
-        if (leftoverFiles.length > 0) {
-            console.log(`[Pembersihan Mula] ${leftoverFiles.length} fail sementara terbiar telah dipadamkan.`);
-        }
-    } catch (e) {
-        console.error('Ralat pembersihan direktori sementara:', e);
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(AUTH_DIR, { recursive: true });
+fs.mkdirSync(TEMP_DIR, { recursive: true });
+
+try {
+    const leftoverFiles = fs.readdirSync(TEMP_DIR);
+    let cleanedCount = 0;
+    for (const file of leftoverFiles) {
+        if (file === 'bot.lock') continue;
+        try {
+            const fullTmp = path.join(TEMP_DIR, file);
+            if (fs.statSync(fullTmp).isFile()) {
+                fs.unlinkSync(fullTmp);
+                cleanedCount++;
+            }
+        } catch {}
     }
-} else {
-    fs.mkdirSync(TEMP_DIR, { recursive: true });
+    if (cleanedCount > 0) {
+        console.log(`[Pembersihan Mula] ${cleanedCount} fail sementara terbiar telah dipadamkan.`);
+    }
+} catch (e) {
+    console.error('Ralat pembersihan direktori sementara:', e);
 }
 
-if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-console.log(`[Storan Kekal] Active DATA_DIR: ${DATA_DIR} | AUTH_DIR: ${AUTH_DIR}`);
+console.log(`[Startup Storage] DATA_DIR=${DATA_DIR} | AUTH_DIR=${AUTH_DIR} | TEMP_DIR=${TEMP_DIR}`);
 
 // -------------------------------------------------------------
 // PENORMALAN NAMA (TITLE CASE) & PENGIRAAN YURAN HITPAY
@@ -1456,11 +1462,42 @@ async function sendCachedMessage(sock, jid, content, options = {}) {
     return sent;
 }
 
+const INSTANCE_LOCK_FILE = path.join(TEMP_DIR, 'bot.lock');
+function acquireSingleInstanceLock() {
+    try {
+        if (fs.existsSync(INSTANCE_LOCK_FILE)) {
+            const existingPid = parseInt(fs.readFileSync(INSTANCE_LOCK_FILE, 'utf8').trim(), 10);
+            if (existingPid && existingPid !== process.pid) {
+                try {
+                    process.kill(existingPid, 0);
+                    console.error(`[SingleInstance] Another bot instance is already running (PID=${existingPid}). Exiting cleanly.`);
+                    process.exit(0);
+                } catch {}
+            }
+        }
+        fs.writeFileSync(INSTANCE_LOCK_FILE, String(process.pid));
+    } catch (err) {
+        console.warn('[SingleInstance Lock Warning]:', err.message);
+    }
+}
+
+function releaseSingleInstanceLock() {
+    try {
+        if (fs.existsSync(INSTANCE_LOCK_FILE)) {
+            const lockPid = parseInt(fs.readFileSync(INSTANCE_LOCK_FILE, 'utf8').trim(), 10);
+            if (!lockPid || lockPid === process.pid) {
+                fs.unlinkSync(INSTANCE_LOCK_FILE);
+            }
+        }
+    } catch {}
+}
+
 function gracefulShutdown(signal) {
     if (isShuttingDown) return;
     isShuttingDown = true;
     console.log(`[Shutdown] Received ${signal}. Flushing msg_cache.json and closing WhatsApp socket...`);
     flushMsgCache();
+    releaseSingleInstanceLock();
     try {
         currentSock?.ws?.close();
     } catch {}
@@ -6605,6 +6642,14 @@ function ensureHttpServer() {
     });
 
     const server = http.createServer(app);
+    server.on('error', (err) => {
+        if (err && err.code === 'EADDRINUSE') {
+            console.error(`[SingleInstance] Port ${PORT} already in use (EADDRINUSE). Exiting cleanly.`);
+            releaseSingleInstanceLock();
+            process.exit(1);
+        }
+        console.error('[HTTP Server Error]:', err);
+    });
     server.listen(PORT, '0.0.0.0', () => {
         console.log(`[Pelayan Web] Berjalan pada port ${PORT} (0.0.0.0) untuk Portal Pengguna (/), Panel Admin (/admin) & Webhook CHIP Asia.`);
     });
@@ -9224,6 +9269,7 @@ async function startTelegramBot() {
     }
 }
 
+acquireSingleInstanceLock();
 backupAndMigrateLegacyDataOnStartup();
 migrateNamesAndFinancialsOnStartup();
 ensureHttpServer();
