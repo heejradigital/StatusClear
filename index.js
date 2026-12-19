@@ -854,7 +854,8 @@ function hasWaAccess(user, isSuperAdmin = false) {
 
 function isUserApproved(user, isSuperAdmin = false) {
     if (isSuperAdmin) return true;
-    return !!(user && user.approved === true);
+    if (user && user.status === 'REJECTED') return false;
+    return true;
 }
 
 const PENDING_APPROVAL_MESSAGE =
@@ -7119,7 +7120,7 @@ async function startBot() {
                         : user;
                     if (targetUser) {
                         targetUser.approved = false;
-                        targetUser.status = 'NEW';
+                        targetUser.status = cmd === 'reject' ? 'REJECTED' : 'NEW';
                         targetUser.waExpiredAt = null;
                         targetUser.expiredAt = null;
                         targetUser.subscriptionExpiry = null;
