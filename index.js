@@ -852,6 +852,16 @@ function hasWaAccess(user, isSuperAdmin = false) {
     return !!(exp && exp > Date.now());
 }
 
+function isUserApproved(user, isSuperAdmin = false) {
+    if (isSuperAdmin) return true;
+    return !!(user && user.approved === true);
+}
+
+const PENDING_APPROVAL_MESSAGE =
+    `⏳ *MENUNGGU PENGESAHAN ADMIN*\n\n` +
+    `Maaf, akaun anda belum disahkan. Sistem kini memerlukan pengesahan admin terlebih dahulu sebelum anda boleh memproses gambar atau video.\n\n` +
+    `Sila tunggu admin menghantar kelulusan (*/approve*) di chat ini — selepas diluluskan, anda boleh terus hantar semula gambar atau video anda.`;
+
 function hasTtAccess(user, isSuperAdmin = false) {
     return !!isSuperAdmin;
 }
@@ -1089,6 +1099,8 @@ function isLikelyRealPhoneDigits(val) {
 
 let expirySchedulerRunning = false;
 async function runSubscriptionExpiryScheduler() {
+    // Sistem langganan dimatikan — semua akses menggunakan pengesahan manual /approve
+    return;
     if (expirySchedulerRunning || isShuttingDown) return;
     expirySchedulerRunning = true;
     try {
@@ -1962,24 +1974,19 @@ async function processUserQueue(userKey) {
             if (latestUser) normalizeUserTiers(latestUser);
 
             const isJobSuperAdmin = isSuperAdmin || isSuperAdminSender(msg, senderJid, latestUser);
-            const isPaidOrAdmin = hasWaAccess(latestUser, isJobSuperAdmin) || hasTtAccess(latestUser, isJobSuperAdmin) || isJobSuperAdmin;
+            const isApprovedOrAdmin = isUserApproved(latestUser, isJobSuperAdmin);
 
-            if (!isPaidOrAdmin && latestUser) {
-                const dailyUsage = ensureDailyFreeUsage(latestUser);
-                const overPhotoLimit = mediaType === 'photo' && dailyUsage.photos >= 1;
-                const overVideoLimit = mediaType === 'video' && dailyUsage.videos >= 1;
-                if (overPhotoLimit || overVideoLimit) {
-                    if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) {
-                        try { fs.unlinkSync(job.localFilePath); } catch {}
-                    }
-                    if (!userState.quotaWarned) {
-                        userState.quotaWarned = true;
-                        try {
-                            if (liveSock) await sendHumanReply(liveSock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, quoteOpts);
-                        } catch {}
-                    }
-                    continue;
+            if (!isApprovedOrAdmin) {
+                if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) {
+                    try { fs.unlinkSync(job.localFilePath); } catch {}
                 }
+                if (!userState.quotaWarned) {
+                    userState.quotaWarned = true;
+                    try {
+                        if (liveSock) await sendHumanReply(liveSock, remoteJid, { text: PENDING_APPROVAL_MESSAGE }, quoteOpts);
+                    } catch {}
+                }
+                continue;
             }
 
             try {
@@ -6881,6 +6888,7 @@ async function startBot() {
                 }
                 const caption = inner.videoMessage?.caption || inner.imageMessage?.caption || inner.documentMessage?.caption || '';
                 const text = inner.conversation || inner.extendedTextMessage?.text || caption;
+                const isFromMeAdminAction = /^\/?(approve|unapprove|reject)(\s|$)/i.test(String(text || '').trim());
 
                 if (
                     text.includes(BOT_NAME) ||
@@ -6904,7 +6912,7 @@ async function startBot() {
                     (myPn && (remoteDigits === myPn || altDigits === myPn)) ||
                     (myLid && (remoteDigits === myLid || altDigits === myLid))
                 );
-                if (!isSelfChat) {
+                if (!isSelfChat && !isFromMeAdminAction) {
                     continue;
                 }
             }
@@ -7056,8 +7064,74 @@ async function startBot() {
             // ---------------------------------------------------------
             // 1. PENGENDALIAN ARAHAN PENTADBIR
             // ---------------------------------------------------------
-            if (isAdmin && (['tunggu', 'waiting', 'tambah', 'add', 'daftar', 'kod', 'setref', 'hebah', 'broadcast', 'broadcastref', 'semak', 'check', 'padam', 'buang', 'delete', 'senarai', 'ahli', 'list', 'bantuan', 'menu', 'help', 'sync', 'selaras', 'fixsession', 'resetsession', 'sesi', 'ram', 'memori', 'syncbayar', 'cekbayar', 'checkhitpay'].includes(cmd))) {
+            if (isAdmin && (['approve', 'unapprove', 'reject', 'tunggu', 'waiting', 'tambah', 'add', 'daftar', 'kod', 'setref', 'hebah', 'broadcast', 'broadcastref', 'semak', 'check', 'padam', 'buang', 'delete', 'senarai', 'ahli', 'list', 'bantuan', 'menu', 'help', 'sync', 'selaras', 'fixsession', 'resetsession', 'sesi', 'ram', 'memori', 'syncbayar', 'cekbayar', 'checkhitpay'].includes(cmd))) {
                 console.log(`[Arahan Pentadbir] ${remoteJid}: "${textContent}"`);
+
+                if (cmd === 'approve') {
+                    const targetArg = textParts[1] ? normalizeIdentifier(textParts[1]) : '';
+                    let targetUser = targetArg
+                        ? (users[targetArg] || findUserRecord(users, targetArg, targetArg))
+                        : user;
+                    if (!targetUser && targetArg) {
+                        const targetName = formatTitleCaseName('', targetArg);
+                        targetUser = normalizeUserTiers({
+                            phone: targetArg,
+                            name: targetName,
+                            status: 'ACTIVE',
+                            createdAt: Date.now(),
+                            refCode: generateReferralCode(targetName, users)
+                        });
+                    }
+                    if (!targetUser) {
+                        await sock.sendMessage(remoteJid, { text: '❌ Pengguna chat ini tidak ditemui untuk diluluskan.' });
+                        continue;
+                    }
+                    const longExp = Date.now() + 3650 * 24 * 60 * 60 * 1000;
+                    targetUser.approved = true;
+                    targetUser.approvedAt = Date.now();
+                    targetUser.status = 'ACTIVE';
+                    targetUser.waExpiredAt = longExp;
+                    targetUser.expiredAt = longExp;
+                    targetUser.subscriptionExpiry = longExp;
+                    users[targetUser.phone] = targetUser;
+                    if (targetUser.lid) users[targetUser.lid] = targetUser;
+                    saveUsers(users);
+
+                    const approvedNotice =
+                        `✅ *AKAUN DILULUSKAN!*\n\n` +
+                        `Akaun anda telah disahkan oleh admin. Anda kini boleh terus menghantar gambar atau video (sebagai *Document*) untuk diproses ke kualiti HD tanpa had.`;
+
+                    if (targetArg) {
+                        const notifyJid = targetUser.jid || targetUser.altJid || (targetUser.lid ? `${targetUser.lid}@lid` : `${targetUser.phone}@s.whatsapp.net`);
+                        await sendCachedMessage(sock, notifyJid, { text: approvedNotice }).catch(() => {});
+                        await sock.sendMessage(remoteJid, { text: `✅ *${targetUser.name || targetUser.phone}* (${targetUser.phone}) telah diluluskan.` });
+                    } else {
+                        await sendCachedMessage(sock, remoteJid, { text: approvedNotice });
+                    }
+                    console.log(`[Admin Approve] ${targetUser.phone} (${targetUser.name}) diluluskan oleh admin.`);
+                    continue;
+                }
+
+                if (cmd === 'unapprove' || cmd === 'reject') {
+                    const targetArg = textParts[1] ? normalizeIdentifier(textParts[1]) : '';
+                    const targetUser = targetArg
+                        ? (users[targetArg] || findUserRecord(users, targetArg, targetArg))
+                        : user;
+                    if (targetUser) {
+                        targetUser.approved = false;
+                        targetUser.status = 'NEW';
+                        targetUser.waExpiredAt = null;
+                        targetUser.expiredAt = null;
+                        targetUser.subscriptionExpiry = null;
+                        users[targetUser.phone] = targetUser;
+                        if (targetUser.lid) users[targetUser.lid] = targetUser;
+                        saveUsers(users);
+                        await sock.sendMessage(remoteJid, { text: `🚫 Akses *${targetUser.name || targetUser.phone}* (${targetUser.phone}) telah disekat semula.` });
+                    } else {
+                        await sock.sendMessage(remoteJid, { text: '❌ Pengguna tidak ditemui.' });
+                    }
+                    continue;
+                }
 
                 if (['syncbayar', 'cekbayar', 'checkhitpay'].includes(cmd)) {
                     await sock.sendMessage(remoteJid, {
@@ -8315,21 +8389,8 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 6. PENGESANAN MEDIA & SEKATAN KEAHLIAN (MEMBERSHIP GATE)
+            // 6. PENGESANAN MEDIA & SEKATAN PENGESAHAN ADMIN (/approve)
             // ---------------------------------------------------------
-            if (inner.videoMessage) {
-                await sendHumanReply(sock, remoteJid, {
-                    text:
-                        `PERINGATAN FORMAT PENGHANTARAN VIDEO\n\n` +
-                        `Video ini dikesan dihantar melalui mod biasa, jadi WhatsApp akan memampatkan kualiti video tersebut.\n\n` +
-                        `Sila hantar semula video sebagai *file / document*:\n` +
-                        `1. Tekan ikon Lampiran (+ atau klip kertas)\n` +
-                        `2. Pilih *Document* > Pilih daripada galeri\n` +
-                        `3. Hantar video anda sebagai document.`
-                }, { quoted: msg });
-                continue;
-            }
-
             const isDirectImage = !!inner.imageMessage;
             const docMsg = inner.documentMessage || inner.documentWithCaptionMessage?.message?.documentMessage;
             const docMime = (docMsg?.mimetype || '').toLowerCase().split(';')[0].trim();
@@ -8372,10 +8433,40 @@ async function startBot() {
                 isOctetVideoFallback
             );
 
-            if (!isDirectImage && !isDocVideo && !isDocImage) {
+            if (!inner.videoMessage && !isDirectImage && !isDocVideo && !isDocImage) {
                 if (docMsg) {
                     pushWaDebugLog('doc.skip', `jid=${remoteJid} mime=${docMime || 'none'} file=${docFileName || 'none'}`);
                 }
+                continue;
+            }
+
+            if (!isUserApproved(user, isSuperAdmin)) {
+                await sendHumanReply(sock, remoteJid, { text: PENDING_APPROVAL_MESSAGE }, { quoted: msg });
+                const nowMs = Date.now();
+                if (user && (!user.approvalNotifiedAt || (nowMs - user.approvalNotifiedAt) > 10 * 60 * 1000)) {
+                    user.approvalNotifiedAt = nowMs;
+                    saveUsers(users);
+                    notifyAdmins(
+                        sock,
+                        `🔔 *PERMINTAAN PENGESAHAN BAHARU*\n\n` +
+                        `• Nama: *${user.name || phone}*\n` +
+                        `• Nombor/ID: \`${user.phone || phone}\`\n` +
+                        `• Tindakan: Buka chat pengguna ini dan hantar */approve* (atau balas */approve ${user.phone || phone}*).`
+                    ).catch(() => {});
+                }
+                continue;
+            }
+
+            if (inner.videoMessage) {
+                await sendHumanReply(sock, remoteJid, {
+                    text:
+                        `PERINGATAN FORMAT PENGHANTARAN VIDEO\n\n` +
+                        `Video ini dikesan dihantar melalui mod biasa, jadi WhatsApp akan memampatkan kualiti video tersebut.\n\n` +
+                        `Sila hantar semula video sebagai *file / document*:\n` +
+                        `1. Tekan ikon Lampiran (+ atau klip kertas)\n` +
+                        `2. Pilih *Document* > Pilih daripada galeri\n` +
+                        `3. Hantar video anda sebagai document.`
+                }, { quoted: msg });
                 continue;
             }
 
@@ -8417,7 +8508,7 @@ async function startBot() {
                 }
             }
 
-            const isPaidOrAdmin = isActive || isSuperAdminSender(msg, senderJid, user);
+            const isPaidOrAdmin = isUserApproved(user, isSuperAdmin);
 
             // ---------------------------------------------------------
             // 7. CABANG A: PEMPROSESAN FOTO / IMEJ (Resolusi 2560px HD)
