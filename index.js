@@ -2086,7 +2086,7 @@ async function processUserQueue(userKey) {
                                 } catch {}
                             }
 
-                            if (!isPaidOrAdmin && latestUser?.phone) {
+                            if (!isApprovedOrAdmin && latestUser?.phone) {
                                 incrementDailyFreeUsage(latestUser.phone, 'photo');
                             }
                             if (isWebJob && latestUser?.phone) {
@@ -2385,7 +2385,7 @@ async function processUserQueue(userKey) {
                                     } catch {}
                                 }
 
-                                if (!isPaidOrAdmin && latestUser?.phone) {
+                                if (!isApprovedOrAdmin && latestUser?.phone) {
                                     incrementDailyFreeUsage(latestUser.phone, 'video');
                                 }
                             }
@@ -5978,7 +5978,7 @@ function ensureHttpServer() {
                 const user = users[phone] || Object.values(users).find(u => u && u.phone === phone);
                 if (user) normalizeUserTiers(user);
                 const isSuper = isSuperAdminSender(null, `${phone}@s.whatsapp.net`, user);
-                const isPaidOrAdmin = hasWaAccess(user, isSuper) || hasTtAccess(user, isSuper) || isSuper;
+                const isPaidOrAdmin = isUserApproved(user, isSuper);
 
                 if (!isPaidOrAdmin && user) {
                     const daily = ensureDailyFreeUsage(user);
