@@ -1281,7 +1281,52 @@ async function syncAllActiveLids(sock) {
     }
 }
 
-const logger = pino({ level: 'silent' });
+function createBaileysLogger() {
+    const formatArgs = (args) => {
+        try {
+            return args.map(a => {
+                if (typeof a === 'string') return a;
+                if (a instanceof Error) return a.stack || a.message;
+                if (a && typeof a === 'object') {
+                    const errPart = a.err || a.error;
+                    const errStr = errPart ? (errPart.stack || errPart.message || String(errPart)) : '';
+                    const msgPart = a.msg || a.message || '';
+                    if (errStr || msgPart) return `${msgPart} ${errStr}`.trim();
+                    return JSON.stringify(a).slice(0, 220);
+                }
+                return String(a);
+            }).filter(Boolean).join(' | ').slice(0, 280);
+        } catch {
+            return 'log_format_err';
+        }
+    };
+    const makeLogger = (bindings = '') => ({
+        level: 'warn',
+        trace: () => {},
+        debug: () => {},
+        info: () => {},
+        warn: (...args) => {
+            const text = formatArgs(args);
+            if (text) pushWaDebugLog('baileys.warn', `${bindings}${text}`);
+        },
+        error: (...args) => {
+            const text = formatArgs(args);
+            console.error('[Baileys Error]:', bindings, text);
+            if (text) pushWaDebugLog('baileys.err', `${bindings}${text}`);
+        },
+        fatal: (...args) => {
+            const text = formatArgs(args);
+            console.error('[Baileys Fatal]:', bindings, text);
+            if (text) pushWaDebugLog('baileys.fatal', `${bindings}${text}`);
+        },
+        child: (obj) => {
+            const tag = obj?.class ? `[${obj.class}] ` : bindings;
+            return makeLogger(tag);
+        }
+    });
+    return makeLogger();
+}
+const logger = createBaileysLogger();
 
 // -------------------------------------------------------------
 // CACHE PERCUBAAN SEMULA, SIMPANAN MESEJ (500) & HUMAN TYPING DELAY
@@ -1530,7 +1575,7 @@ process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('unhandledRejection', (reason) => {
     const msg = reason && reason.stack ? reason.stack : String(reason);
     console.error('[UnhandledRejection Guard]:', msg);
-    if (typeof pushWaDebugLog === 'function') pushWaDebugLog('unhandledRejection', String(reason?.message || reason));
+    if (typeof pushWaDebugLog === 'function') pushWaDebugLog('unhandledRejection', msg.replace(/\s+/g, ' ').slice(0, 280));
 });
 process.on('uncaughtException', (err) => {
     const msg = err && err.stack ? err.stack : String(err);
@@ -6830,7 +6875,15 @@ async function startBot() {
 
     sock.ev.on('messages.upsert', async (m) => {
         if (!m.messages || m.messages.length === 0) return;
-        if (m.type && m.type !== 'notify') return;
+        if (m.type && m.type !== 'notify') {
+            for (const m0 of m.messages) {
+                const j0 = m0.key?.remoteJid || '';
+                if (!j0.endsWith('@g.us') && !j0.endsWith('@broadcast') && !j0.endsWith('@newsletter')) {
+                    pushWaDebugLog('upsert.skip', `type=${m.type} jid=${j0} fromMe=${!!m0.key?.fromMe}`);
+                }
+            }
+            return;
+        }
 
         for (const msg of m.messages) {
             try {
