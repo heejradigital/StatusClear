@@ -2083,15 +2083,17 @@ async function processUserQueue(userKey) {
                             const sendSock = currentSock || activeSock;
                             let sizeKB = '0.0';
                             let imgSent = null;
+                            let finalPhotoPath = outputPath;
 
                             if (isIghPhoto) {
-                                console.log(`[IGH Photo] Memproses foto arkib IG Story & Highlights (1080px sRGB MozJPEG)...`);
-                                const { sizeBytes } = await enhanceIghPhoto(inputPath, outputPath, ffmpegPath);
-                                sizeKB = (sizeBytes / 1024).toFixed(1);
+                                console.log(`[IGH Photo] Memproses foto HD arkib (Dimensi Asal / Warna 1:1)...`);
+                                const photoRes = await enhanceIghPhoto(inputPath, outputPath, ffmpegPath);
+                                finalPhotoPath = photoRes.outPath || outputPath;
+                                sizeKB = (photoRes.sizeBytes / 1024).toFixed(1);
                                 imgSent = await safeSendMessage(sendSock, remoteJid, {
-                                    document: { stream: fs.createReadStream(outputPath) },
-                                    mimetype: 'image/jpeg',
-                                    fileName: 'ClearStatus_IGH.jpg',
+                                    document: { stream: fs.createReadStream(finalPhotoPath) },
+                                    mimetype: photoRes.outMime || 'image/jpeg',
+                                    fileName: `ClearStatus_IGH_${Date.now()}${photoRes.outExt || '.jpg'}`,
                                     caption: IGH_DELIVERY_CAPTION
                                 }, quoteOpts);
                                 if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
@@ -2099,14 +2101,16 @@ async function processUserQueue(userKey) {
                                 }
                                 void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
                             } else {
-                                console.log(`[FFmpeg Imej] Meningkatkan foto ke 2560px QHD+ dengan penapis Lanczos & CAS...`);
-                                const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
-
-                                sizeKB = (sizeBytes / 1024).toFixed(1);
-                                const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
+                                console.log(`[Foto HD 1:1] Memproses foto tanpa pemampatan (Dimensi & Warna Asal)...`);
+                                const photoRes = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
+                                finalPhotoPath = photoRes.outPath || outputPath;
+                                sizeKB = (photoRes.sizeBytes / 1024).toFixed(1);
+                                const { usedQ, outMime, outExt } = photoRes;
 
                                 imgSent = await safeSendMessage(sendSock, remoteJid, {
-                                    image: { stream: fs.createReadStream(outputPath) }
+                                    document: { stream: fs.createReadStream(finalPhotoPath) },
+                                    mimetype: outMime || 'image/jpeg',
+                                    fileName: `ClearStatus_HD_${Date.now()}${outExt || '.jpg'}`
                                 }, quoteOpts);
                                 if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
                                     storeCachedMessage(imgSent.key.id, imgSent.message);
@@ -2114,11 +2118,11 @@ async function processUserQueue(userKey) {
 
                                 await sendCachedMessage(sendSock, remoteJid, {
                                     text:
-                                        `✓ *PENGOPTIMUMAN FOTO SELESAI*\n\n` +
-                                        `Foto anda telah ditingkatkan ke resolusi 2560px (QHD+) dengan penalaan ${sharpNote} & kawalan anti-mampatan WhatsApp Status.\n\n` +
-                                        `• Saiz File: ${sizeKB} KB (Zon Selamat)\n` +
-                                        `• Profil Kualiti: JPEG Q=${usedQ}\n\n` +
-                                        `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
+                                        `✓ *PENGOPTIMUMAN FOTO HD SELESAI*\n\n` +
+                                        `Foto anda dipelihara pada dimensi & profil warna asal 1:1 tanpa penuras buatan dan dihantar sebagai *Document* supaya WhatsApp tidak memampatkan kualiti.\n\n` +
+                                        `• Saiz File: ${sizeKB} KB\n` +
+                                        `• Profil Kualiti: ${usedQ === 'copy' ? 'Lossless Original Copy' : `HD Q=${usedQ}`}\n\n` +
+                                        `Simpan dokumen gambar di atas ke *Files / Galeri* dan muat naik terus ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
                                 });
                                 void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
                             }
@@ -2166,6 +2170,9 @@ async function processUserQueue(userKey) {
                             if (rawHeicPath && fs.existsSync(rawHeicPath)) { try { fs.unlinkSync(rawHeicPath); } catch {} }
                             if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
                             if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+                            if (typeof finalPhotoPath === 'string' && finalPhotoPath !== outputPath && fs.existsSync(finalPhotoPath)) {
+                                try { fs.unlinkSync(finalPhotoPath); } catch {}
+                            }
                             if (global.gc) {
                                 try {
                                     global.gc();
@@ -2367,9 +2374,9 @@ async function processUserQueue(userKey) {
                                             await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
 
                                             const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                                video: { stream: fs.createReadStream(partPath) },
+                                                document: { stream: fs.createReadStream(partPath) },
                                                 mimetype: 'video/mp4',
-                                                hd: true
+                                                fileName: partFileName
                                             }, quoteOpts);
                                             if (partSent) splitSentMsgs.push(partSent);
                                             if (partSent && partSent.key && partSent.key.id && partSent.message) {
@@ -2397,9 +2404,9 @@ async function processUserQueue(userKey) {
                                     console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
 
                                     const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                        video: { stream: fs.createReadStream(outputPath) },
+                                        document: { stream: fs.createReadStream(outputPath) },
                                         mimetype: 'video/mp4',
-                                        hd: true
+                                        fileName: waFileName
                                     }, quoteOpts);
                                     if (waSent && waSent.key && waSent.key.id && waSent.message) {
                                         storeCachedMessage(waSent.key.id, waSent.message);
@@ -2469,6 +2476,9 @@ async function processUserQueue(userKey) {
                             }
                             if (fs.existsSync(inputPath)) { try { fs.unlinkSync(inputPath); } catch {} }
                             if (fs.existsSync(outputPath)) { try { fs.unlinkSync(outputPath); } catch {} }
+                            if (typeof finalPhotoPath === 'string' && finalPhotoPath !== outputPath && fs.existsSync(finalPhotoPath)) {
+                                try { fs.unlinkSync(finalPhotoPath); } catch {}
+                            }
                             if (global.gc) {
                                 try {
                                     global.gc();
@@ -2550,17 +2560,19 @@ function resolveTargetFps(videoStreamOrProbe, durationSec = 0) {
     const safeAvg = (avgFps > 0 && avgFps <= 240) ? avgFps : 30;
     const safeR = (rFps > 0 && rFps <= 240) ? rFps : 0;
     const peakFps = Math.max(safeAvg, safeR) || safeAvg;
-    const isHighFps = peakFps >= 40;
 
     const rawHas1001Denom = rawAvg.endsWith('/1001') || rawR.endsWith('/1001');
     const isNtsc5994 = rawHas1001Denom || (safeAvg >= 59.85 && safeAvg < 59.965);
     const isNtsc2997 = rawHas1001Denom || (safeAvg >= 29.90 && safeAvg < 29.985);
     const isNtsc23976 = rawHas1001Denom || (safeAvg >= 23.90 && safeAvg < 23.988);
 
-    if (isHighFps) {
+    if (peakFps >= 57) {
         const fpsStr = isNtsc5994 ? '60000/1001' : '60';
         const numericFps = isNtsc5994 ? 59.94 : 60;
         return { peakFps, avgFps: safeAvg, rFps: safeR, fpsStr, exactFpsStr: fpsStr, numericFps, targetFps: 60, gop: 60, keyintMin: 30, isHighFps: true, h264Level: '4.2' };
+    }
+    if (peakFps >= 46 && peakFps < 57) {
+        return { peakFps, avgFps: safeAvg, rFps: safeR, fpsStr: '50', exactFpsStr: '50', numericFps: 50, targetFps: 50, gop: 50, keyintMin: 25, isHighFps: true, h264Level: '4.2' };
     }
     if (peakFps >= 27) {
         const fpsStr = isNtsc2997 ? '30000/1001' : '30';
@@ -2633,6 +2645,7 @@ async function probeVideo(filePath, binPath) {
             let nbFrames = 0;
             let videoStreamMeta = null;
             let isHDR = false;
+            let hasDoviSideData = false;
             let is10BitOrProRes = false;
             let width = 1080;
             let height = 1920;
@@ -2746,16 +2759,19 @@ async function probeVideo(filePath, binPath) {
                         JSON.stringify(firstVideoFrame?.side_data_list || '')
                     ).toLowerCase();
 
+                    hasDoviSideData = sideDataStr.includes('dolby') || sideDataStr.includes('dovi');
+                    if (videoStreamMeta) {
+                        videoStreamMeta.width = width;
+                        videoStreamMeta.height = height;
+                        videoStreamMeta.hasDoviSideData = hasDoviSideData;
+                    }
+
                     if (
                         transfer === 'arib-std-b67' ||
                         transfer === 'smpte2084' ||
                         transfer.includes('smpte2084') ||
                         transfer.includes('arib-std-b67') ||
-                        primaries === 'bt2020' ||
-                        primaries.includes('bt2020') ||
-                        space.startsWith('bt2020') ||
-                        sideDataStr.includes('dolby') ||
-                        sideDataStr.includes('dovi')
+                        hasDoviSideData
                     ) {
                         isHDR = true;
                     }
@@ -2802,6 +2818,7 @@ async function probeVideo(filePath, binPath) {
                 nbFrames,
                 videoStream: videoStreamMeta,
                 isHDR,
+                hasDoviSideData,
                 is10BitOrProRes,
                 isUltraWide,
                 srcBitrateKbps,
@@ -2965,8 +2982,17 @@ function analyzeVideoColor(videoStream, srcShortSide = 1080, isHdr = false) {
     const scaleInRange = isFullRange ? 'full' : 'tv';
     const zscaleInRange = isFullRange ? 'full' : 'limited';
     const isBt601 = srcSpace === 'smpte170m' || srcSpace === 'bt470bg' || (!srcSpace && srcShortSide < 720);
-    const scaleInMatrix = isBt601 ? 'bt601' : (srcSpace.startsWith('bt2020') ? 'bt2020' : 'bt709');
-    const isDisplayP3Sdr = !isHdr && srcPrimaries === 'smpte432';
+    const isBt2020Sdr = !isHdr && (srcSpace.startsWith('bt2020') || srcPrimaries === 'bt2020');
+    const isDisplayP3Sdr = !isHdr && !isBt2020Sdr && srcPrimaries === 'smpte432';
+    const scaleInMatrix = isBt601 ? 'bt601' : (isBt2020Sdr ? 'bt2020' : 'bt709');
+    const hasZscale = checkZscaleSupport();
+    const colorBranch = isHdr
+        ? (hasZscale ? 'hdr-zscale-hable' : 'hdr-colorspace-fallback')
+        : (isBt2020Sdr
+            ? (hasZscale ? 'bt2020-sdr-zscale' : 'bt2020-sdr-scale')
+            : (isDisplayP3Sdr
+                ? (hasZscale ? 'display-p3-sdr-zscale' : 'display-p3-sdr-scale')
+                : 'sdr-scale'));
 
     return {
         srcSpace,
@@ -2978,8 +3004,10 @@ function analyzeVideoColor(videoStream, srcShortSide = 1080, isHdr = false) {
         scaleInRange,
         zscaleInRange,
         isBt601,
+        isBt2020Sdr,
+        isDisplayP3Sdr,
         scaleInMatrix,
-        isDisplayP3Sdr
+        colorBranch
     };
 }
 
@@ -2987,30 +3015,55 @@ function buildColorAndScaleFilter(videoStream, targetShortSide = 1080, srcShortS
     const c = analyzeVideoColor(videoStream, srcShortSide, isHdr);
     const hasZscale = checkZscaleSupport(binPath);
     const shortCap = Number(targetShortSide || 1080);
+    const srcW = Number(videoStream?.width || 0);
+    const srcH = Number(videoStream?.height || 0);
+    const hasKnownEvenDims = srcW > 0 && srcH > 0 && (srcW % 2 === 0) && (srcH % 2 === 0);
     const scaleExpr = `scale='if(gt(iw,ih),-2,trunc(min(${shortCap},iw)/2)*2)':'if(gt(iw,ih),trunc(min(${shortCap},ih)/2)*2,-2)':flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp`;
+    const postZscaleScale = srcShortSide > shortCap
+        ? `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+        : (hasKnownEvenDims
+            ? 'setsar=1'
+            : `scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`);
 
     if (isHdr) {
         if (hasZscale) {
             const hdrTin = c.srcTransfer === 'smpte2084' ? 'smpte2084' : 'arib-std-b67';
+            const hdrMin = c.srcSpace === 'bt2020c' ? 'bt2020c' : 'bt2020nc';
+            const hdrPin = 'bt2020';
             return (
-                `zscale=min=bt2020nc:pin=bt2020:tin=${hdrTin}:rin=${c.zscaleInRange},` +
+                `zscale=min=${hdrMin}:pin=${hdrPin}:tin=${hdrTin}:rin=${c.zscaleInRange},` +
                 `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,` +
-                `tonemap=tonemap=mobius:desat=0.5,zscale=t=bt709:m=bt709:r=limited,` +
-                `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+                `tonemap=tonemap=hable:desat=2,zscale=t=bt709:m=bt709:r=limited:dither=error_diffusion,` +
+                postZscaleScale
             );
         }
+        console.warn('[COLOR-WARN] zscale missing in FFmpeg build; HDR tone-map skipped');
         return (
             `colorspace=all=bt709:iall=bt2020:fast=1,` +
-            `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+            postZscaleScale
         );
+    }
+
+    if (c.isBt2020Sdr) {
+        const bt2020Min = c.srcSpace === 'bt2020c' ? 'bt2020c' : 'bt2020nc';
+        const bt2020Tin = c.srcTransfer === 'iec61966-2-1' ? 'iec61966-2-1' : 'bt709';
+        if (hasZscale) {
+            return (
+                `zscale=pin=bt2020:min=${bt2020Min}:tin=${bt2020Tin}:rin=${c.zscaleInRange}:p=bt709:m=bt709:t=bt709:r=limited:dither=error_diffusion,` +
+                postZscaleScale
+            );
+        }
+        console.warn('[COLOR-WARN] zscale missing in FFmpeg build; BT.2020 SDR zscale skipped');
+        return `${scaleExpr}:in_color_matrix=bt2020:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1`;
     }
 
     if (c.isDisplayP3Sdr) {
         if (hasZscale) {
-            const zMin = c.isBt601 ? 'smpte170m' : 'bt709';
+            const p3Min = c.isBt601 ? 'smpte170m' : 'bt709';
+            const p3Tin = (c.srcTransfer === 'iec61966-2-1' || c.srcTransfer === 'srgb') ? 'iec61966-2-1' : 'bt709';
             return (
-                `zscale=pin=smpte432:min=${zMin}:tin=bt709:rin=${c.zscaleInRange}:p=bt709:m=bt709:t=bt709:r=limited,` +
-                `${scaleExpr}:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,setsar=1`
+                `zscale=pin=smpte432:min=${p3Min}:tin=${p3Tin}:rin=${c.zscaleInRange}:p=bt709:m=bt709:t=bt709:r=limited:dither=error_diffusion,` +
+                postZscaleScale
             );
         }
         return `${scaleExpr}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1`;
@@ -3030,10 +3083,13 @@ function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peak
         const outBytes = (outputPath && fs.existsSync(outputPath)) ? fs.statSync(outputPath).size : 0;
         const safePeak = Number(peakFps || 0);
         const safeDur = Math.max(Number(segDurationSec || 0), 0);
-        const useZeroReorder = Boolean(isHighFps || safePeak >= 40 || safeDur <= 30 || Number(targetVideoKbps || 0) >= 4800);
+        const useZeroReorder = Boolean(isHighFps || safePeak >= 46 || safeDur <= 30 || Number(targetVideoKbps || 0) >= 4800);
         const bfTag = usedPath === 'layer1-copy' ? 'copy' : (useZeroReorder ? '0' : '2');
         console.log(
             `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} bf=${bfTag} color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv dur=${safeDur.toFixed(1)}s`
+        );
+        console.log(
+            `[COLOR-AUDIT] branch=${usedPath === 'layer1-copy' ? 'layer1-copy' : c.colorBranch} hasZscale=${FFMPEG_HAS_ZSCALE} src=${c.srcSpace || 'unset'}/${c.srcPrimaries || 'unset'}/${c.srcTransfer || 'unset'}/${c.srcRangeRaw || 'unset'}/${c.srcPixFmt || 'unset'} dovi=${!!probeInfo?.hasDoviSideData} fps=${safePeak.toFixed(2)}->${fpsStr} outBytes=${outBytes} delivery=document`
         );
     } catch {}
 }
@@ -3060,19 +3116,16 @@ function computeTwoPassVbrSpec(segDurationSec, isHighFps, hasAudio, isIgh = fals
 }
 
 function buildPureStatusFilterChain(binPath, isHDR, srcShortSide = 1080, probeInfo = null) {
-    const hasCas = checkCasSupport(binPath);
     const videoStream = probeInfo?.videoStream || probeInfo || {};
     const colorScale = buildColorAndScaleFilter(videoStream, 1080, srcShortSide, isHDR, binPath);
-    const sharpFilter = srcShortSide >= 1800
-        ? (hasCas ? 'cas=strength=0.06:planes=1' : 'unsharp=3:3:0.16:3:3:0.0')
-        : (hasCas ? 'cas=strength=0.10:planes=1' : 'unsharp=3:3:0.24:3:3:0.0');
-    return `${colorScale},${sharpFilter},format=yuv420p,setpts=PTS-STARTPTS`;
+    return `${colorScale},format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
-function buildPureStatusFallbackVf(srcShortSide = 1080, probeInfo = null) {
+function buildPureStatusFallbackVf(srcShortSide = 1080, probeInfo = null, binPath = ffmpegPath) {
     const videoStream = probeInfo?.videoStream || probeInfo || {};
-    const c = analyzeVideoColor(videoStream, srcShortSide, false);
-    return `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${c.scaleInMatrix}:out_color_matrix=bt709:in_range=${c.scaleInRange}:out_range=tv,setsar=1,format=yuv420p,setpts=PTS-STARTPTS`;
+    const isHDR = !!probeInfo?.isHDR;
+    const colorScale = buildColorAndScaleFilter(videoStream, 1080, srcShortSide, isHDR, binPath);
+    return `${colorScale},format=yuv420p,setpts=PTS-STARTPTS`;
 }
 
 function buildPureStatusPass1Args({ inputPath, videoStreamIndex, vfStr, fpsStr, gop, keyintMin, isHighFps, h264Level, targetVideoKbps, maxKbps, bufsizeKbps, passLogPrefix, startSec = null, clipDur = null, segDurationSec = null }) {
@@ -3331,48 +3384,7 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
 }
 
 async function enhanceIghPhoto(inputPath, outputPath, binPath) {
-    const maxBytes = Math.floor(1.55 * 1024 * 1024);
-
-    if (sharpLib) {
-        try {
-            const meta = await sharpLib(inputPath).rotate().metadata();
-            const w = Number(meta?.width || 1080);
-            const h = Number(meta?.height || 1080);
-            const resizeOpts = w >= h
-                ? { height: 1080, kernel: sharpLib.kernel.lanczos3, withoutEnlargement: true }
-                : { width: 1080, kernel: sharpLib.kernel.lanczos3, withoutEnlargement: true };
-
-            const buildPipeline = (quality) => sharpLib(inputPath)
-                .rotate()
-                .resize(resizeOpts)
-                .toColorspace('srgb')
-                .modulate({ saturation: 1.04 })
-                .sharpen({ sigma: 0.85, m1: 0.8, m2: 1.5 })
-                .jpeg({ mozjpeg: true, quality, chromaSubsampling: '4:4:4' })
-                .toBuffer();
-
-            let usedQuality = 92;
-            let buf = await buildPipeline(92);
-            if (buf.length > maxBytes) {
-                usedQuality = 87;
-                buf = await buildPipeline(87);
-            }
-            await fs.promises.writeFile(outputPath, buf);
-            incrementStat('photosProcessed');
-            return { sizeBytes: buf.length, usedQuality, engine: 'sharp' };
-        } catch (sharpErr) {
-            console.warn(`[IGH Sharp Fallback -> FFmpeg]: ${sharpErr.message}`);
-        }
-    }
-
-    // Fallback FFmpeg jika sharp tidak tersedia
-    const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.20' : 'unsharp=5:5:0.20:5:5:0.0';
-    const vfChain = `scale='if(gt(iw,ih),-2,min(ih,1080))':'if(gt(iw,ih),min(iw,1080),-2)':flags=lanczos,eq=saturation=1.04,${sharpFilter}`;
-    await runFfmpegOnce(binPath, ['-y', '-i', inputPath, '-vf', vfChain, '-q:v', '2', '-frames:v', '1', outputPath], 60000);
-    const sizeBytes = fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0;
-    incrementStat('photosProcessed');
-    return { sizeBytes, usedQuality: 92, engine: 'ffmpeg' };
+    return enhanceQhdPhoto(inputPath, outputPath, binPath);
 }
 
 function canSmartZeroReencodeRemux(inputPath, probeInfo) {
@@ -3411,6 +3423,7 @@ function canSmartZeroReencodeRemux(inputPath, probeInfo) {
             !isHdr &&
             !colorInfo.isFullRange &&
             !colorInfo.isBt601 &&
+            !colorInfo.isBt2020Sdr &&
             !colorInfo.isDisplayP3Sdr &&
             srcShortSide > 0 &&
             srcShortSide <= 1080 &&
@@ -3712,7 +3725,6 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const srcShortSide = getSourceShortSide(probeInfo);
     const { peakFps, fpsStr, gop, keyintMin, isHighFps, h264Level } = resolveTargetFps(probeInfo || sourceFps, durationSec);
     const hasZscale = checkZscaleSupport(binPath);
-    const hasCas = checkCasSupport(binPath);
     const cleanTransfer = String(sourceTransfer || '').toLowerCase();
     const isNativeHdr = (cleanTransfer === 'arib-std-b67' || cleanTransfer === 'smpte2084');
     const activeTransfer = isNativeHdr ? cleanTransfer : 'smpte2084';
@@ -3724,14 +3736,10 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     const effDur = (maxDurationSec > 0 && durationSec > 0) ? Math.min(durationSec, maxDurationSec) : Math.max(durationSec || 30, 1);
     const { targetVideoKbps, maxKbps, bufsizeKbps } = computeTwoPassVbrSpec(effDur, isHighFps, hasValidAudio, false, false);
 
-    const sharpFilter = srcShortSide >= 1800
-        ? (hasCas ? 'cas=strength=0.06:planes=1' : 'unsharp=3:3:0.16:3:3:0.0')
-        : (hasCas ? 'cas=strength=0.10:planes=1' : 'unsharp=3:3:0.24:3:3:0.0');
     const cHdr = analyzeVideoColor(probeInfo?.videoStream || probeInfo, srcShortSide, false);
     const filterParts = [
         `${PURE_STATUS_SPLINE_SCALE}:in_color_matrix=${cHdr.scaleInMatrix}:out_color_matrix=${isNativeHdr || !hasZscale ? cHdr.scaleInMatrix : 'bt709'}:in_range=${cHdr.scaleInRange}:out_range=tv`,
-        'setsar=1',
-        sharpFilter
+        'setsar=1'
     ];
     if (isNativeHdr || !hasZscale) {
         filterParts.push('format=yuv420p10le', 'setpts=PTS-STARTPTS');
@@ -3864,58 +3872,82 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
 }
 
 async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
-    const hasCas = checkCasSupport(binPath);
-    const sharpFilter = hasCas ? 'cas=strength=0.35' : 'unsharp=5:5:0.35:5:5:0.0';
-    const scaleFilter = "scale='if(gt(iw,ih),-2,min(ih,2560))':'if(gt(iw,ih),min(iw,2560),-2)':flags=lanczos";
-    const vfChain = `${scaleFilter},${sharpFilter}`;
+    const MAX_COPY_PHOTO_BYTES = 18 * 1024 * 1024;
+    const inputBytes = fs.existsSync(inputPath) ? fs.statSync(inputPath).size : 0;
 
-    const runEncode = async (qValue) => {
-        return new Promise((resolve, reject) => {
-            const args = [
-                '-y',
-                '-i', inputPath,
-                '-vf', vfChain,
-                '-q:v', `${qValue}`,
-                outputPath
-            ];
+    if (sharpLib) {
+        try {
+            const meta = await sharpLib(inputPath).metadata();
+            const fmt = String(meta?.format || '').toLowerCase();
+            const orientation = Number(meta?.orientation || 1);
+            const isCleanSdrFormat = fmt === 'jpeg' || fmt === 'jpg' || fmt === 'png';
+            const outExt = fmt === 'png' ? '.png' : '.jpg';
+            const outMime = fmt === 'png' ? 'image/png' : 'image/jpeg';
+            const finalOutPath = fmt === 'png' ? outputPath.replace(/\.[^.]+$/, '.png') : outputPath;
 
-            const proc = spawn(binPath, args);
-            let stderr = '';
-            proc.stderr.on('data', (d) => { stderr += d.toString(); });
-            proc.on('close', (code) => {
-                if (code === 0 && fs.existsSync(outputPath)) {
-                    incrementStat('imagesProcessed');
-                    resolve();
-                } else {
-                    reject(new Error(`FFmpeg imej ralat (kod ${code}): ${stderr.slice(-400)}`));
-                }
-            });
-            proc.on('error', reject);
+            if (isCleanSdrFormat && orientation === 1 && inputBytes > 0 && inputBytes <= MAX_COPY_PHOTO_BYTES) {
+                await fs.promises.copyFile(inputPath, finalOutPath);
+                const sizeBytes = fs.statSync(finalOutPath).size;
+                incrementStat('imagesProcessed');
+                return { outPath: finalOutPath, sizeBytes, outMime, outExt, usedQ: 'copy', engine: 'copy' };
+            }
+
+            let pipeline = sharpLib(inputPath).rotate().keepIccProfile();
+            let usedQ = fmt === 'png' ? 'lossless' : 95;
+            if (fmt === 'png') {
+                pipeline = pipeline.png({ compressionLevel: 6 });
+            } else {
+                pipeline = pipeline.jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true });
+            }
+
+            let buf = await pipeline.toBuffer();
+            if (fmt !== 'png' && buf.length > MAX_COPY_PHOTO_BYTES) {
+                usedQ = 92;
+                buf = await sharpLib(inputPath)
+                    .rotate()
+                    .keepIccProfile()
+                    .jpeg({ quality: 92, chromaSubsampling: '4:4:4', mozjpeg: true })
+                    .toBuffer();
+            }
+
+            await fs.promises.writeFile(finalOutPath, buf);
+            incrementStat('imagesProcessed');
+            return { outPath: finalOutPath, sizeBytes: buf.length, outMime, outExt, usedQ, engine: 'sharp' };
+        } catch (sharpErr) {
+            console.warn(`[Photo Sharp Fallback -> FFmpeg]: ${sharpErr.message}`);
+        }
+    }
+
+    await new Promise((resolve, reject) => {
+        const args = [
+            '-y',
+            '-i', inputPath,
+            '-q:v', '2',
+            '-frames:v', '1',
+            outputPath
+        ];
+        const proc = spawn(binPath, args);
+        let stderr = '';
+        proc.stderr.on('data', (d) => { stderr += d.toString(); });
+        proc.on('close', (code) => {
+            if (code === 0 && fs.existsSync(outputPath)) {
+                incrementStat('imagesProcessed');
+                resolve();
+            } else {
+                reject(new Error(`FFmpeg imej ralat (kod ${code}): ${stderr.slice(-400)}`));
+            }
         });
-    };
+        proc.on('error', reject);
+    });
 
-    let usedQ = 2;
-    await runEncode(usedQ);
-
-    let stats = fs.statSync(outputPath);
-    const MAX_SAFE_IMAGE_BYTES = Math.floor(1.85 * 1024 * 1024);
-
-    if (stats.size > MAX_SAFE_IMAGE_BYTES) {
-        usedQ = 4;
-        await runEncode(usedQ);
-        stats = fs.statSync(outputPath);
-    }
-
-    if (stats.size > MAX_SAFE_IMAGE_BYTES) {
-        usedQ = 6;
-        await runEncode(usedQ);
-        stats = fs.statSync(outputPath);
-    }
-
+    const stats = fs.statSync(outputPath);
     return {
+        outPath: outputPath,
         sizeBytes: stats.size,
-        hasCas,
-        usedQ
+        outMime: 'image/jpeg',
+        outExt: '.jpg',
+        usedQ: 2,
+        engine: 'ffmpeg'
     };
 }
 
@@ -9227,14 +9259,17 @@ async function handleTelegramMessage(tgMsg) {
                         heicBuf = null;
                         jpgBuf = null;
                     }
-                    const { sizeBytes, hasCas, usedQ } = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
-                    const sizeKB = (sizeBytes / 1024).toFixed(1);
-                    const sharpNote = hasCas ? 'CAS 0.35 (Kontras Adaptif)' : 'Lanczos Sharp Resample';
-                    await sendTelegramMedia(chatId, 'photo', outputPath, null, msgId);
+                    const photoRes = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
+                    const finalPhotoPath = photoRes.outPath || outputPath;
+                    const sizeKB = (photoRes.sizeBytes / 1024).toFixed(1);
+                    await sendTelegramMedia(chatId, 'document', finalPhotoPath, null, msgId);
                     await sendTelegramMessage(chatId,
-                        `✓ PENGOPTIMUMAN FOTO SELESAI\nResolusi: 2560px QHD+ | ${sharpNote} | ${sizeKB} KB (JPEG Q=${usedQ})\n\nSimpan gambar di atas ke Galeri dan muat naik terus ke WhatsApp Status tanpa menambah teks/sticker.`,
+                        `✓ PENGOPTIMUMAN FOTO HD 1:1 SELESAI\nDimensi & Warna Asal | ${sizeKB} KB (${photoRes.usedQ === 'copy' ? 'Lossless Copy' : `Q=${photoRes.usedQ}`})\n\nSimpan dokumen di atas ke Galeri dan muat naik terus ke WhatsApp Status tanpa menambah teks/sticker.`,
                         msgId
                     );
+                    if (finalPhotoPath !== outputPath && fs.existsSync(finalPhotoPath)) {
+                        try { fs.unlinkSync(finalPhotoPath); } catch {}
+                    }
                     if (!isTgPaidOrAdmin && tgKey) {
                         incrementDailyFreeUsage(tgKey, 'photo');
                     }
