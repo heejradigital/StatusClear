@@ -2108,9 +2108,8 @@ async function processUserQueue(userKey) {
                                 const { usedQ, outMime, outExt } = photoRes;
 
                                 imgSent = await safeSendMessage(sendSock, remoteJid, {
-                                    document: { stream: fs.createReadStream(finalPhotoPath) },
-                                    mimetype: outMime || 'image/jpeg',
-                                    fileName: `ClearStatus_HD_${Date.now()}${outExt || '.jpg'}`
+                                    image: { stream: fs.createReadStream(finalPhotoPath) },
+                                    mimetype: outMime || 'image/jpeg'
                                 }, quoteOpts);
                                 if (imgSent && imgSent.key && imgSent.key.id && imgSent.message) {
                                     storeCachedMessage(imgSent.key.id, imgSent.message);
@@ -2119,10 +2118,10 @@ async function processUserQueue(userKey) {
                                 await sendCachedMessage(sendSock, remoteJid, {
                                     text:
                                         `✓ *PENGOPTIMUMAN FOTO HD SELESAI*\n\n` +
-                                        `Foto anda dipelihara pada dimensi & profil warna asal 1:1 tanpa penuras buatan dan dihantar sebagai *Document* supaya WhatsApp tidak memampatkan kualiti.\n\n` +
+                                        `Foto anda dipelihara pada dimensi & profil warna asal 1:1 tanpa penuras buatan supaya kekal tajam di WhatsApp Status.\n\n` +
                                         `• Saiz File: ${sizeKB} KB\n` +
                                         `• Profil Kualiti: ${usedQ === 'copy' ? 'Lossless Original Copy' : `HD Q=${usedQ}`}\n\n` +
-                                        `Simpan dokumen gambar di atas ke *Files / Galeri* dan muat naik terus ke *My Status* tanpa menambah teks/sticker dalam editor WhatsApp.`
+                                        `Terus tekan *Forward* pada gambar di atas ke *My Status* (atau simpan ke Galeri tanpa menambah teks/sticker dalam editor WhatsApp).`
                                 });
                                 void deleteMediaMessagesForMe(remoteJid, isWebJob ? [imgSent] : [msg, imgSent], 5000);
                             }
@@ -2374,9 +2373,9 @@ async function processUserQueue(userKey) {
                                             await transcodeWaSplitPart(inputPath, partPath, ffmpegPath, probeInfo, startSec, clipDur);
 
                                             const partSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                                document: { stream: fs.createReadStream(partPath) },
+                                                video: { stream: fs.createReadStream(partPath) },
                                                 mimetype: 'video/mp4',
-                                                fileName: partFileName
+                                                hd: true
                                             }, quoteOpts);
                                             if (partSent) splitSentMsgs.push(partSent);
                                             if (partSent && partSent.key && partSent.key.id && partSent.message) {
@@ -2404,9 +2403,9 @@ async function processUserQueue(userKey) {
                                     console.log(`[FFmpeg WA Status] ${resLabel} ${waFps}fps CRF=${crfVal} maxrate=${maxRate} (<29MB Cap) | Audio: ${audioCopied ? 'copy' : 'aac 128k aresample'} | Durasi: ${durationSec.toFixed(1)}s | HDR: ${isHDR}`);
 
                                     const waSent = await safeSendMessage(currentSock || sendSock, remoteJid, {
-                                        document: { stream: fs.createReadStream(outputPath) },
+                                        video: { stream: fs.createReadStream(outputPath) },
                                         mimetype: 'video/mp4',
-                                        fileName: waFileName
+                                        hd: true
                                     }, quoteOpts);
                                     if (waSent && waSent.key && waSent.key.id && waSent.message) {
                                         storeCachedMessage(waSent.key.id, waSent.message);
@@ -3088,8 +3087,9 @@ function logEncodeStats({ mode, usedPath, probeInfo, inputPath, outputPath, peak
         console.log(
             `[ENCODE-STATS] mode=${mode} path=${usedPath} src=${width}x${height}@${safePeak.toFixed(2)}fps(${(inputBytes / 1048576).toFixed(2)}MB) -> out=${(outBytes / 1048576).toFixed(2)}MB target=${targetVideoKbps}k/max=${maxKbps}k fps=${fpsStr} bf=${bfTag} color=${c.scaleInMatrix}/${c.srcPrimaries || 'auto'}/${c.srcTransfer || 'auto'}/${c.scaleInRange}->bt709/tv dur=${safeDur.toFixed(1)}s`
         );
+        const deliveryTag = (mode === 'TT' || mode === 'TTHDR' || mode === 'IGH') ? 'document' : 'media-hd';
         console.log(
-            `[COLOR-AUDIT] branch=${usedPath === 'layer1-copy' ? 'layer1-copy' : c.colorBranch} hasZscale=${FFMPEG_HAS_ZSCALE} src=${c.srcSpace || 'unset'}/${c.srcPrimaries || 'unset'}/${c.srcTransfer || 'unset'}/${c.srcRangeRaw || 'unset'}/${c.srcPixFmt || 'unset'} dovi=${!!probeInfo?.hasDoviSideData} fps=${safePeak.toFixed(2)}->${fpsStr} outBytes=${outBytes} delivery=document`
+            `[COLOR-AUDIT] branch=${usedPath === 'layer1-copy' ? 'layer1-copy' : c.colorBranch} hasZscale=${FFMPEG_HAS_ZSCALE} src=${c.srcSpace || 'unset'}/${c.srcPrimaries || 'unset'}/${c.srcTransfer || 'unset'}/${c.srcRangeRaw || 'unset'}/${c.srcPixFmt || 'unset'} dovi=${!!probeInfo?.hasDoviSideData} fps=${safePeak.toFixed(2)}->${fpsStr} outBytes=${outBytes} delivery=${deliveryTag}`
         );
     } catch {}
 }
@@ -3384,7 +3384,7 @@ async function transcodeIghVideo(inputPath, outputPath, binPath, probeInfo, star
 }
 
 async function enhanceIghPhoto(inputPath, outputPath, binPath) {
-    return enhanceQhdPhoto(inputPath, outputPath, binPath);
+    return enhanceQhdPhoto(inputPath, outputPath, binPath, { allowPngDocument: true });
 }
 
 function canSmartZeroReencodeRemux(inputPath, probeInfo) {
@@ -3871,7 +3871,7 @@ async function transcodeTikTokHdrVideo(inputPath, outputPath, binPath, sourceFps
     logEncodeStats({ mode: 'TTHDR', usedPath, probeInfo, inputPath, outputPath, peakFps, isHighFps, targetVideoKbps, maxKbps, fpsStr, segDurationSec: effDur });
 }
 
-async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
+async function enhanceQhdPhoto(inputPath, outputPath, binPath, { allowPngDocument = false } = {}) {
     const MAX_COPY_PHOTO_BYTES = 18 * 1024 * 1024;
     const inputBytes = fs.existsSync(inputPath) ? fs.statSync(inputPath).size : 0;
 
@@ -3880,10 +3880,11 @@ async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
             const meta = await sharpLib(inputPath).metadata();
             const fmt = String(meta?.format || '').toLowerCase();
             const orientation = Number(meta?.orientation || 1);
-            const isCleanSdrFormat = fmt === 'jpeg' || fmt === 'jpg' || fmt === 'png';
-            const outExt = fmt === 'png' ? '.png' : '.jpg';
-            const outMime = fmt === 'png' ? 'image/png' : 'image/jpeg';
-            const finalOutPath = fmt === 'png' ? outputPath.replace(/\.[^.]+$/, '.png') : outputPath;
+            const outAsPng = Boolean(allowPngDocument && fmt === 'png');
+            const isCleanSdrFormat = outAsPng || fmt === 'jpeg' || fmt === 'jpg';
+            const outExt = outAsPng ? '.png' : '.jpg';
+            const outMime = outAsPng ? 'image/png' : 'image/jpeg';
+            const finalOutPath = outAsPng ? outputPath.replace(/\.[^.]+$/, '.png') : outputPath;
 
             if (isCleanSdrFormat && orientation === 1 && inputBytes > 0 && inputBytes <= MAX_COPY_PHOTO_BYTES) {
                 await fs.promises.copyFile(inputPath, finalOutPath);
@@ -3893,15 +3894,15 @@ async function enhanceQhdPhoto(inputPath, outputPath, binPath) {
             }
 
             let pipeline = sharpLib(inputPath).rotate().keepIccProfile();
-            let usedQ = fmt === 'png' ? 'lossless' : 95;
-            if (fmt === 'png') {
+            let usedQ = outAsPng ? 'lossless' : 95;
+            if (outAsPng) {
                 pipeline = pipeline.png({ compressionLevel: 6 });
             } else {
                 pipeline = pipeline.jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true });
             }
 
             let buf = await pipeline.toBuffer();
-            if (fmt !== 'png' && buf.length > MAX_COPY_PHOTO_BYTES) {
+            if (!outAsPng && buf.length > MAX_COPY_PHOTO_BYTES) {
                 usedQ = 92;
                 buf = await sharpLib(inputPath)
                     .rotate()
@@ -9262,9 +9263,9 @@ async function handleTelegramMessage(tgMsg) {
                     const photoRes = await enhanceQhdPhoto(inputPath, outputPath, ffmpegPath);
                     const finalPhotoPath = photoRes.outPath || outputPath;
                     const sizeKB = (photoRes.sizeBytes / 1024).toFixed(1);
-                    await sendTelegramMedia(chatId, 'document', finalPhotoPath, null, msgId);
+                    await sendTelegramMedia(chatId, 'photo', finalPhotoPath, null, msgId);
                     await sendTelegramMessage(chatId,
-                        `✓ PENGOPTIMUMAN FOTO HD 1:1 SELESAI\nDimensi & Warna Asal | ${sizeKB} KB (${photoRes.usedQ === 'copy' ? 'Lossless Copy' : `Q=${photoRes.usedQ}`})\n\nSimpan dokumen di atas ke Galeri dan muat naik terus ke WhatsApp Status tanpa menambah teks/sticker.`,
+                        `✓ PENGOPTIMUMAN FOTO HD 1:1 SELESAI\nDimensi & Warna Asal | ${sizeKB} KB (${photoRes.usedQ === 'copy' ? 'Lossless Copy' : `Q=${photoRes.usedQ}`})\n\nSimpan gambar di atas ke Galeri dan muat naik terus ke WhatsApp Status tanpa menambah teks/sticker.`,
                         msgId
                     );
                     if (finalPhotoPath !== outputPath && fs.existsSync(finalPhotoPath)) {
