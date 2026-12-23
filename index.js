@@ -6639,6 +6639,27 @@ function ensureHttpServer() {
             return res.json({ success: true, message: `Kuota percuma harian direset untuk ${targetUser.phone}.` });
         }
 
+        if (action === 'sendMessage') {
+            const text = String(req.body?.text || '').trim();
+            if (!text) {
+                return res.status(400).json({ error: 'Mesej tidak boleh kosong.' });
+            }
+            if (!currentSock || !currentSock.user || waConnectionState.status !== 'connected') {
+                return res.status(503).json({ error: 'Bot WhatsApp belum bersambung (disconnected). Sila pautkan semula WhatsApp di /admin dahulu.' });
+            }
+            const targetJid = targetUser.jid || targetUser.altJid || (targetUser.lid ? `${targetUser.lid}@lid` : `${targetUser.phone}@s.whatsapp.net`);
+            try {
+                await sendHumanReply(currentSock, targetJid, { text });
+            } catch (primaryErr) {
+                if (targetJid !== `${targetUser.phone}@s.whatsapp.net`) {
+                    await sendHumanReply(currentSock, `${targetUser.phone}@s.whatsapp.net`, { text });
+                } else {
+                    throw primaryErr;
+                }
+            }
+            return res.json({ success: true, message: `Mesej berjaya dihantar ke ${targetUser.phone} (${targetUser.name || targetUser.phone}).` });
+        }
+
         if (action === 'deleteUser') {
             for (const key of Object.keys(users)) {
                 if (users[key] === targetUser || users[key]?.phone === targetUser.phone) {
