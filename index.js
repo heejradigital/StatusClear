@@ -582,7 +582,48 @@ function recordProcessedPayment(paymentId) {
 function isGenericDisplayName(rawName) {
     const cleaned = String(rawName || '').trim();
     if (!cleaned) return true;
-    return /^(ahli|pengguna|member|customer|hitpay payment|user\s*\d*)$/i.test(cleaned);
+    return /^(ahli|pengguna|member|customer|hitpay payment|pelanggan wasap clear|user\s*\d*)$/i.test(cleaned);
+}
+
+const RESERVED_NAME_WORDS = new Set([
+    'ahli', 'pengguna', 'member', 'customer', 'hitpay payment', 'pelanggan wasap clear',
+    'unknown', 'none', 'nil', 'na', 'n/a', 'test', 'admin', 'subs', 'subscribe',
+    'bayar', 'pakej', 'beli', 'qr', 'renew', 'sambung', 'upgrade', 'start', 'mula',
+    'menu', 'help', 'bantuan', 'status', 'baki', 'langganan', 'akaun', 'mode',
+    'wa', 'wasplit', 'split', 'tt', 'tthdr', 'igh', 'ok', 'oke', 'okay', 'ya',
+    'yes', 'no', 'tidak', 'tak', 'batal', 'cancel', 'exit', 'done', 'siap'
+]);
+
+function validateCustomerFullName(rawName) {
+    const stripped = String(rawName || '')
+        .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+        .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!stripped || stripped.length < 2 || stripped.length > 80) {
+        return { valid: false, reason: 'Nama mesti sekurang-kurangnya 2 huruf dan maksimum 80 aksara.' };
+    }
+    if (/^[\d\s+\-().]+$/.test(stripped) || /^[.,\-_!@#$%^&*+=?/\\|<>~`]+$/.test(stripped)) {
+        return { valid: false, reason: 'Sila masukkan nama penuh sebenar anda (bukan nombor atau simbol sahaja).' };
+    }
+    const lettersOnly = stripped.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\u4E00-\u9FFF]/g) || [];
+    if (lettersOnly.length < 2) {
+        return { valid: false, reason: 'Sila masukkan nama penuh sebenar anda (sekurang-kurangnya 2 huruf).' };
+    }
+    const normalizedLower = stripped.toLowerCase();
+    if (RESERVED_NAME_WORDS.has(normalizedLower) || isGenericDisplayName(stripped)) {
+        return { valid: false, reason: 'Sila masukkan nama penuh sebenar anda.' };
+    }
+    const formatted = stripped
+        .split(' ')
+        .filter(Boolean)
+        .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(' ');
+    return { valid: true, formatted };
+}
+
+function hasConfirmedCustomerName(user) {
+    return !!(user && user.realName && validateCustomerFullName(user.realName).valid);
 }
 
 function getTodayMalaysiaDate() {
@@ -855,7 +896,7 @@ function hasWaAccess(user, isSuperAdmin = false) {
 function isUserApproved(user, isSuperAdmin = false) {
     if (isSuperAdmin) return true;
     if (user && user.status === 'REJECTED') return false;
-    return true;
+    return hasWaAccess(user, false) || hasTtAccess(user, false);
 }
 
 const PENDING_APPROVAL_MESSAGE =
@@ -1100,8 +1141,6 @@ function isLikelyRealPhoneDigits(val) {
 
 let expirySchedulerRunning = false;
 async function runSubscriptionExpiryScheduler() {
-    // Sistem langganan dimatikan — semua akses menggunakan pengesahan manual /approve
-    return;
     if (expirySchedulerRunning || isShuttingDown) return;
     expirySchedulerRunning = true;
     try {
@@ -1162,32 +1201,39 @@ async function runSubscriptionExpiryScheduler() {
                 }
             }
 
-            // 2. Esoknya / selepas tamat tempoh: jana pautan CHIP baharu dan hantar terus ke pengguna
+            // 2. Esoknya / selepas tamat tempoh: jana pautan CHIP baharu jika nama penuh disahkan, atau minta nama via subs
             if (msLeft <= 0 && (now - expMs) <= maxExpiredWindowMs && u.renewalLinkSentForExp !== expMs) {
                 let checkoutUrl = `${PUBLIC_BASE_URL}/?phone=${encodeURIComponent(u.phone)}`;
+                let hasDirectChipLink = false;
                 try {
-                    if (CHIP_BRAND_ID && CHIP_API_KEY) {
+                    if (CHIP_BRAND_ID && CHIP_API_KEY && hasConfirmedCustomerName(u)) {
                         const checkout = await createChipCheckout({
                             userKey: u.phone,
                             phone: u.phone,
-                            formattedName: displayName,
+                            formattedName: u.realName,
                             planType: 'WA',
                             planTitle: 'WhatsApp Status HD (30 Hari)',
                             amountRM: '11.99',
                             days: 30,
                             platform: isTgOnly ? 'telegram' : 'whatsapp'
                         });
-                        if (checkout && checkout.url) checkoutUrl = checkout.url;
+                        if (checkout && (checkout.checkout_url || checkout.url)) {
+                            checkoutUrl = checkout.checkout_url || checkout.url;
+                            hasDirectChipLink = true;
+                        }
                     }
                 } catch (chipErr) {
                     console.warn(`[Renewal Link CHIP Fallback] ${u.phone}:`, chipErr.message);
                 }
 
-                const renewText =
-                    `🔄 *LANGGANAN ${BOT_NAME.toUpperCase()} TAMAT TEMPOH*\n\n` +
-                    `Hai *${displayName}*, langganan anda telah tamat pada *${expDateStr}*.\n\n` +
-                    `Untuk aktifkan semula akses *Unlimited Video & Photo HD (RM11.99 / 30 Hari)*, klik pautan pembayaran di bawah:\n${checkoutUrl}\n\n` +
-                    `_Akses anda akan aktif serta-merta selepas pembayaran disahkan._`;
+                const renewText = hasDirectChipLink
+                    ? (`🔄 *LANGGANAN ${BOT_NAME.toUpperCase()} TAMAT TEMPOH*\n\n` +
+                        `Hai *${displayName}*, langganan anda telah tamat pada *${expDateStr}*.\n\n` +
+                        `Untuk aktifkan semula akses *Unlimited Video & Photo HD (RM11.99 / 30 Hari)*, klik pautan pembayaran di bawah:\n${checkoutUrl}\n\n` +
+                        `_Akses anda akan aktif serta-merta selepas pembayaran disahkan._`)
+                    : (`🔄 *LANGGANAN ${BOT_NAME.toUpperCase()} TAMAT TEMPOH*\n\n` +
+                        `Hai *${displayName}*, langganan anda telah tamat pada *${expDateStr}*.\n\n` +
+                        `Untuk aktifkan semula akses *Unlimited Video & Photo HD (RM11.99 / 30 Hari)*, sila balas *subs* (dan masukkan *Nama Penuh* anda) untuk dapatkan pautan pembayaran CHIP In Asia.`);
                 let sent = false;
                 if (!isTgOnly && currentSock && currentSock.user) {
                     try {
@@ -2020,19 +2066,24 @@ async function processUserQueue(userKey) {
             if (latestUser) normalizeUserTiers(latestUser);
 
             const isJobSuperAdmin = isSuperAdmin || isSuperAdminSender(msg, senderJid, latestUser);
-            const isApprovedOrAdmin = isUserApproved(latestUser, isJobSuperAdmin);
+            const isPaidOrAdmin = hasWaAccess(latestUser, isJobSuperAdmin) || hasTtAccess(latestUser, isJobSuperAdmin) || isJobSuperAdmin;
 
-            if (!isApprovedOrAdmin) {
-                if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) {
-                    try { fs.unlinkSync(job.localFilePath); } catch {}
+            if (!isPaidOrAdmin && latestUser) {
+                const dailyUsage = ensureDailyFreeUsage(latestUser);
+                const overPhotoLimit = mediaType === 'photo' && dailyUsage.photos >= 1;
+                const overVideoLimit = mediaType === 'video' && dailyUsage.videos >= 1;
+                if (overPhotoLimit || overVideoLimit) {
+                    if (isWebJob && job.localFilePath && fs.existsSync(job.localFilePath)) {
+                        try { fs.unlinkSync(job.localFilePath); } catch {}
+                    }
+                    if (!userState.quotaWarned) {
+                        userState.quotaWarned = true;
+                        try {
+                            if (liveSock) await sendHumanReply(liveSock, remoteJid, { text: QUOTA_LIMIT_MESSAGE }, quoteOpts);
+                        } catch {}
+                    }
+                    continue;
                 }
-                if (!userState.quotaWarned) {
-                    userState.quotaWarned = true;
-                    try {
-                        if (liveSock) await sendHumanReply(liveSock, remoteJid, { text: PENDING_APPROVAL_MESSAGE }, quoteOpts);
-                    } catch {}
-                }
-                continue;
             }
 
             try {
@@ -2134,7 +2185,7 @@ async function processUserQueue(userKey) {
                                 } catch {}
                             }
 
-                            if (!isApprovedOrAdmin && latestUser?.phone) {
+                            if (!isPaidOrAdmin && latestUser?.phone) {
                                 incrementDailyFreeUsage(latestUser.phone, 'photo');
                             }
                             if (isWebJob && latestUser?.phone) {
@@ -2436,7 +2487,7 @@ async function processUserQueue(userKey) {
                                     } catch {}
                                 }
 
-                                if (!isApprovedOrAdmin && latestUser?.phone) {
+                                if (!isPaidOrAdmin && latestUser?.phone) {
                                     incrementDailyFreeUsage(latestUser.phone, 'video');
                                 }
                             }
@@ -4009,6 +4060,11 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
         throw new Error('CHIP_BRAND_ID atau CHIP_API_KEY belum dikonfigurasikan di Environment Variables.');
     }
 
+    const nameCheck = validateCustomerFullName(formattedName);
+    if (!nameCheck.valid) {
+        throw new Error(nameCheck.reason || 'Nama penuh pelanggan wajib diisi sebelum ke gerbang pembayaran CHIP In Asia.');
+    }
+
     const invoiceRef = generateClearStatusInvoiceRef();
     const numericPhone = String(phone || '').replace(/[^0-9]/g, '') || '60000000000';
     const safeEmailUser = String(phone || numericPhone).replace(/[^a-zA-Z0-9._-]/g, '') || numericPhone;
@@ -4022,7 +4078,7 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
     const isLikelyRealPhone = /^(60\d{8,11}|[1-9]\d{8,12})$/.test(numericPhone) && !String(userKey || phone || '').startsWith('tg_');
     const clientPayload = {
         email: (cleanEmail && cleanEmail.includes('@')) ? cleanEmail : fallbackEmail,
-        full_name: formattedName || 'Pelanggan Wasap Clear',
+        full_name: nameCheck.formatted,
         ...(isLikelyRealPhone ? { phone: `+${numericPhone}` } : {})
     };
 
@@ -4104,6 +4160,27 @@ async function createChipCheckout({ userKey, phone, formattedName, userEmail = '
         invoiceRef,
         checkout_url: resJson.checkout_url
     };
+}
+
+function buildChipCheckoutMessage({ checkoutUrl, customerName, isMarkdown = true }) {
+    const b = isMarkdown ? '*' : '';
+    const tipIcon = isMarkdown ? '💡 ' : '';
+    return (
+        `Terima kasih${customerName ? ` ${b}${customerName}${b}` : ''}. Sila lengkapkan pembayaran ${b}RM11.99${b} untuk mengaktifkan akses ${b}unlimited usage${b} selama 30 hari melalui pautan di bawah:\n\n` +
+        `${checkoutUrl}\n\n` +
+        `${tipIcon}${b}Tip:${b} Disarankan bayar menggunakan ${b}Touch 'n Go eWallet${b} atau ${b}DuitNow QR${b} untuk pengesahan pantas.\n` +
+        `Akaun anda akan diaktifkan secara automatik sejurus pembayaran selesai.`
+    );
+}
+
+function buildRequireNameForPaymentPrompt(isMarkdown = true) {
+    const b = isMarkdown ? '*' : '';
+    return (
+        `${isMarkdown ? '📝 ' : ''}${b}NAMA PENUH DIPERLUKAN SEBELUM BAYARAN${b}\n\n` +
+        `Sebelum masuk ke gerbang pembayaran ${b}CHIP In Asia (RM11.99 / 30 Hari)${b}, sila balas dengan ${b}Nama Penuh${b} anda terlebih dahulu (contoh: ${b}Ahmad Bin Ali${b}).\n\n` +
+        `• Nama ini wajib diisi untuk rekod langganan & resit rasmi anda.\n` +
+        `• Taip ${b}batal${b} untuk membatalkan permintaan langganan.`
+    );
 }
 
 // -------------------------------------------------------------
@@ -5282,9 +5359,12 @@ function buildWebUserProfile(phone) {
     const isSub = hasWaAccess(u, isSuper) || hasTtAccess(u, isSuper) || isSuper;
     const daily = u ? ensureDailyFreeUsage(u) : { date: getTodayMalaysiaDate(), videos: 0, photos: 0 };
     const expMs = u ? (u.waExpiredAt || u.expiredAt || null) : null;
+    const confirmedName = (u?.realName && validateCustomerFullName(u.realName).valid) ? u.realName : '';
     return {
         phone,
         name: u?.name || phone,
+        realName: confirmedName,
+        hasRealName: !!confirmedName,
         isSubscribed: isSub,
         isSuperAdmin: isSuper,
         expiryDate: (isSub && expMs && !isSuper) ? new Date(expMs).toLocaleDateString('ms-MY') : (isSuper ? 'Tanpa Had (Superadmin)' : null),
@@ -5594,36 +5674,6 @@ async function recoverSubscribersFromHitPay(force = false) {
                     usersChanged = true;
                 }
             }
-        }
-
-        const adzmin = users['601137126784']
-            || uniqueUsers.find(u => u.phone === '601137126784')
-            || uniqueUsers.find(u => String(u.name || '').trim().toLowerCase() === 'adzmin' && u.phone !== '60');
-        if (!cfg.migrations.adzminNov24Fix_v1) {
-            if (adzmin) {
-                const targetExpMs = new Date('2026-12-24T15:59:59.000Z').getTime(); // 24/12/2026 23:59:59 MYT (30 hari dari 24 Nov 2026)
-                normalizeUserTiers(adzmin);
-                adzmin.waExpiredAt = targetExpMs;
-                adzmin.expiredAt = Math.max(targetExpMs, adzmin.ttExpiredAt || 0);
-                adzmin.subscriptionExpiry = targetExpMs;
-                adzmin.subscribedAt = '2026-11-24T00:00:00.000Z';
-                adzmin.status = 'ACTIVE';
-                adzmin.reminded3Days = false;
-                adzmin.reminded1DayForExp = null;
-                users[adzmin.phone] = adzmin;
-                if (adzmin.lid) users[adzmin.lid] = adzmin;
-                usersChanged = true;
-                console.log(`[Migration] Updated Adzmin (${adzmin.phone}) to 24 Nov 2026 start -> expiry 24/12/2026.`);
-            }
-            for (const k of Object.keys(users)) {
-                if (k === '60' || users[k]?.phone === '60') {
-                    delete users[k];
-                    usersChanged = true;
-                    console.log(`[Migration] Removed malformed stray user key '${k}'.`);
-                }
-            }
-            cfg.migrations.adzminNov24Fix_v1 = true;
-            cfgChanged = true;
         }
 
         if (usersChanged) saveUsers(users);
@@ -6065,17 +6115,33 @@ function ensureHttpServer() {
     app.post('/api/web/checkout', verifyCsrf, requireWebAuth, async (req, res) => {
         try {
             const phone = req.webUser.phone;
+            const rawFullName = String(req.body?.fullName || '').trim();
+            const nameCheck = validateCustomerFullName(rawFullName);
+            if (!nameCheck.valid) {
+                return res.status(400).json({ error: nameCheck.reason || 'Nama penuh wajib diisi sebelum ke gerbang pembayaran CHIP In Asia.' });
+            }
+
             const users = loadUsers();
-            const u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone);
+            let u = users[phone] || Object.values(users).find(rec => rec && rec.phone === phone);
+            if (u) {
+                u.realName = nameCheck.formatted;
+                u.name = nameCheck.formatted;
+                u.awaitingCheckoutName = null;
+                users[u.phone || phone] = u;
+                if (u.lid) users[u.lid] = u;
+                saveUsers(users);
+            }
+
             const checkout = await createChipCheckout({
                 userKey: phone,
                 phone,
-                formattedName: u?.name || 'Pelanggan Wasap Clear',
+                formattedName: nameCheck.formatted,
                 planType: 'WA',
                 planTitle: 'WhatsApp Status HD (30 Hari)',
                 amountRM: '11.99',
                 days: 30,
                 platform: 'web',
+                appliedRefCode: u?.referredByCode || '',
                 successRedirect: `${PUBLIC_BASE_URL}/?payment=success`,
                 cancelRedirect: `${PUBLIC_BASE_URL}/?payment=cancel`
             });
@@ -6116,7 +6182,7 @@ function ensureHttpServer() {
                 const user = users[phone] || Object.values(users).find(u => u && u.phone === phone);
                 if (user) normalizeUserTiers(user);
                 const isSuper = isSuperAdminSender(null, `${phone}@s.whatsapp.net`, user);
-                const isPaidOrAdmin = isUserApproved(user, isSuper);
+                const isPaidOrAdmin = hasWaAccess(user, isSuper) || hasTtAccess(user, isSuper) || isSuper;
 
                 if (!isPaidOrAdmin && user) {
                     const daily = ensureDailyFreeUsage(user);
@@ -8120,7 +8186,7 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 2. LANGGANAN ('subs' / 'subscribe' / '1') ➔ PAUTAN CHIP IN ASIA (RM11.99)
+            // 2. LANGGANAN ('subs' / 'subscribe' / '1') ➔ WAJIB NAMA + PAUTAN CHIP IN ASIA (RM11.99)
             // ---------------------------------------------------------
             const trimmedLower = cleanText.toLowerCase();
             if (['subs', '/subs', 'subscribe', '/subscribe'].includes(cmd) || trimmedLower === '1' || trimmedLower === '1.') {
@@ -8136,6 +8202,37 @@ async function startBot() {
                     continue;
                 }
 
+                const inlineSubNameRaw = (trimmedLower === '1' || trimmedLower === '1.')
+                    ? ''
+                    : cleanText.replace(/^\/?(?:subs|subscribe)\b[:=\-\s]*/i, '').trim();
+                const inlineSubCheck = inlineSubNameRaw ? validateCustomerFullName(inlineSubNameRaw) : { valid: false };
+                if (inlineSubCheck.valid && user) {
+                    user.realName = inlineSubCheck.formatted;
+                    user.name = inlineSubCheck.formatted;
+                    user.awaitingCheckoutName = null;
+                    saveUsers(users);
+                }
+
+                if (!hasConfirmedCustomerName(user)) {
+                    if (user) {
+                        user.awaitingCheckoutName = {
+                            planType: 'WA',
+                            planTitle: 'Unlimited 30 Hari',
+                            amountRM: '11.99',
+                            days: 30,
+                            appliedRefCode: user?.referredByCode || '',
+                            requestedAt: Date.now()
+                        };
+                        user.jid = remoteJid;
+                        if (altJid) user.altJid = altJid;
+                        saveUsers(users);
+                    }
+                    await sendHumanReply(sock, remoteJid, {
+                        text: buildRequireNameForPaymentPrompt(true)
+                    }, { quoted: msg });
+                    continue;
+                }
+
                 try {
                     await sock.sendMessage(remoteJid, {
                         react: { text: '⏳', key: msg.key }
@@ -8146,7 +8243,7 @@ async function startBot() {
                     const chipRes = await createChipCheckout({
                         userKey: phone,
                         phone: phone,
-                        formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
+                        formattedName: user.realName,
                         planType: 'WA',
                         planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
@@ -8156,15 +8253,12 @@ async function startBot() {
                     });
 
                     await sendHumanReply(sock, remoteJid, {
-                        text:
-                            `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
-                            `${chipRes.checkout_url}\n\n` +
-                            `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
-                            `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
+                        text: buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: true })
                     }, { quoted: msg });
 
                     if (user) {
                         if (!isActive) user.status = 'WAITING';
+                        user.awaitingCheckoutName = null;
                         user.jid = remoteJid;
                         if (altJid) user.altJid = altJid;
                         saveUsers(users);
@@ -8333,32 +8427,40 @@ async function startBot() {
                     reason: 'Redeemed for non-active registered/new user; generating CHIP checkout'
                 });
 
-                let refCheckoutBlock = `${PACKAGE_TEMPLATE}`;
-                try {
-                    const chipRes = await createChipCheckout({
-                        userKey: userCanonicalPhone,
-                        phone: userCanonicalPhone,
-                        formattedName: formatTitleCaseName(msg.pushName || user?.name, userCanonicalPhone),
+                let refCheckoutBlock = buildRequireNameForPaymentPrompt(true);
+                if (hasConfirmedCustomerName(user)) {
+                    try {
+                        const chipRes = await createChipCheckout({
+                            userKey: userCanonicalPhone,
+                            phone: userCanonicalPhone,
+                            formattedName: user.realName,
+                            planType: 'WA',
+                            planTitle: 'Unlimited 30 Hari',
+                            amountRM: '11.99',
+                            days: 30,
+                            platform: 'whatsapp',
+                            appliedRefCode: matchedReferrer.refCode || ''
+                        });
+                        refCheckoutBlock = buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: true });
+                        try {
+                            await sock.sendMessage(remoteJid, {
+                                react: { text: '🔗', key: msg.key }
+                            });
+                        } catch {}
+                    } catch (refPayErr) {
+                        console.error(`[CHIP ASIA Referral Checkout Error]:`, refPayErr.message);
+                        refCheckoutBlock = `Balas *subs* untuk menjana pautan bayaran *RM11.99 / 30 Hari*.`;
+                    }
+                } else {
+                    user.awaitingCheckoutName = {
                         planType: 'WA',
                         planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
                         days: 30,
-                        platform: 'whatsapp',
-                        appliedRefCode: matchedReferrer.refCode || ''
-                    });
-                    refCheckoutBlock =
-                        `Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
-                        `${chipRes.checkout_url}\n\n` +
-                        `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
-                        `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`;
-                    try {
-                        await sock.sendMessage(remoteJid, {
-                            react: { text: '🔗', key: msg.key }
-                        });
-                    } catch {}
-                } catch (refPayErr) {
-                    console.error(`[CHIP ASIA Referral Checkout Error]:`, refPayErr.message);
-                    refCheckoutBlock = `Balas *subs* untuk menjana pautan bayaran *RM11.99 / 30 Hari*.`;
+                        appliedRefCode: matchedReferrer.refCode || '',
+                        requestedAt: Date.now()
+                    };
+                    saveUsers(users);
                 }
 
                 const confirmCaption =
@@ -8387,13 +8489,42 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 4. PEMBAYARAN TERUS (BAYAR / PAKEJ / RENEW)
+            // 4. PEMBAYARAN TERUS (BAYAR / PAKEJ / RENEW) ➔ WAJIB NAMA PENUH
             // ---------------------------------------------------------
             if (['bayar', '/bayar', 'pakej', 'beli', 'qr', 'renew', '/renew', 'sambung', 'upgrade', '/upgrade'].includes(cmd) || upperText === 'BAYAR' || upperText === 'PAKEJ') {
-                if (!isActive && user) user.status = 'WAITING';
+                const inlinePayNameRaw = cleanText.replace(/^\/?(?:bayar|pakej|beli|qr|renew|sambung|upgrade)\b[:=\-\s]*/i, '').trim();
+                const inlinePayCheck = inlinePayNameRaw ? validateCustomerFullName(inlinePayNameRaw) : { valid: false };
+                if (inlinePayCheck.valid && user) {
+                    user.realName = inlinePayCheck.formatted;
+                    user.name = inlinePayCheck.formatted;
+                    user.awaitingCheckoutName = null;
+                }
                 if (user) {
                     user.jid = remoteJid;
                     if (altJid) user.altJid = altJid;
+                    saveUsers(users);
+                }
+
+                if (!hasConfirmedCustomerName(user)) {
+                    if (user) {
+                        user.awaitingCheckoutName = {
+                            planType: 'WA',
+                            planTitle: 'Unlimited 30 Hari',
+                            amountRM: '11.99',
+                            days: 30,
+                            appliedRefCode: user?.referredByCode || '',
+                            requestedAt: Date.now()
+                        };
+                        saveUsers(users);
+                    }
+                    await sendHumanReply(sock, remoteJid, {
+                        text: buildRequireNameForPaymentPrompt(true)
+                    }, { quoted: msg });
+                    continue;
+                }
+
+                if (!isActive && user) {
+                    user.status = 'WAITING';
                     saveUsers(users);
                 }
 
@@ -8401,7 +8532,7 @@ async function startBot() {
                     const chipRes = await createChipCheckout({
                         userKey: phone,
                         phone: phone,
-                        formattedName: formatTitleCaseName(msg.pushName || user?.name, phone),
+                        formattedName: user.realName,
                         planType: 'WA',
                         planTitle: 'Unlimited 30 Hari',
                         amountRM: '11.99',
@@ -8411,11 +8542,7 @@ async function startBot() {
                     });
 
                     await sendHumanReply(sock, remoteJid, {
-                        text:
-                            `Terima kasih. Sila lengkapkan pembayaran *RM11.99* untuk mengaktifkan akses *unlimited usage* selama 30 hari melalui pautan di bawah:\n\n` +
-                            `${chipRes.checkout_url}\n\n` +
-                            `💡 *Tip:* Disarankan bayar menggunakan *Touch 'n Go eWallet* atau *DuitNow QR* untuk pengesahan pantas.\n` +
-                            `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`
+                        text: buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: true })
                     }, { quoted: msg });
                 } catch (err) {
                     await sendHumanReply(sock, remoteJid, {
@@ -8555,7 +8682,87 @@ async function startBot() {
             }
 
             // ---------------------------------------------------------
-            // 6. PENGESANAN MEDIA & SEKATAN PENGESAHAN ADMIN (/approve)
+            // 5B. TANGKAP JAWAPAN NAMA PENUH SEBELUM GERBANG BAYARAN CHIP
+            // ---------------------------------------------------------
+            const hasMediaAttached = !!(
+                inner.imageMessage ||
+                inner.videoMessage ||
+                inner.documentMessage ||
+                inner.documentWithCaptionMessage?.message?.documentMessage
+            );
+            if (!hasMediaAttached && cleanText && user?.awaitingCheckoutName) {
+                if (['batal', '/batal', 'cancel', '/cancel', 'exit'].includes(cmd)) {
+                    user.awaitingCheckoutName = null;
+                    saveUsers(users);
+                    await sendHumanReply(sock, remoteJid, {
+                        text: `Permintaan langganan dibatalkan. Taip *subs* pada bila-bila masa jika ingin melanggan semula.`
+                    }, { quoted: msg });
+                    continue;
+                }
+                const reqAgeMs = Date.now() - Number(user.awaitingCheckoutName.requestedAt || 0);
+                if (reqAgeMs < 30 * 60 * 1000) {
+                    const nameCheck = validateCustomerFullName(cleanText);
+                    if (!nameCheck.valid) {
+                        await sendHumanReply(sock, remoteJid, {
+                            text:
+                                `⚠️ ${nameCheck.reason}\n\n` +
+                                `Sila balas dengan *Nama Penuh* anda terlebih dahulu untuk menjana pautan bayaran CHIP In Asia (contoh: *Ahmad Bin Ali*), atau taip *batal*.`
+                        }, { quoted: msg });
+                        continue;
+                    }
+
+                    const pendingCheckout = user.awaitingCheckoutName;
+                    user.realName = nameCheck.formatted;
+                    user.name = nameCheck.formatted;
+                    user.awaitingCheckoutName = null;
+                    if (!isActive) user.status = 'WAITING';
+                    user.jid = remoteJid;
+                    if (altJid) user.altJid = altJid;
+                    saveUsers(users);
+
+                    try {
+                        await sock.sendMessage(remoteJid, {
+                            react: { text: '⏳', key: msg.key }
+                        });
+                    } catch {}
+
+                    try {
+                        const chipRes = await createChipCheckout({
+                            userKey: phone,
+                            phone: phone,
+                            formattedName: nameCheck.formatted,
+                            planType: pendingCheckout.planType || 'WA',
+                            planTitle: pendingCheckout.planTitle || 'Unlimited 30 Hari',
+                            amountRM: pendingCheckout.amountRM || '11.99',
+                            days: pendingCheckout.days || 30,
+                            platform: 'whatsapp',
+                            appliedRefCode: pendingCheckout.appliedRefCode || user?.referredByCode || ''
+                        });
+
+                        await sendHumanReply(sock, remoteJid, {
+                            text: buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: nameCheck.formatted, isMarkdown: true })
+                        }, { quoted: msg });
+
+                        try {
+                            await sock.sendMessage(remoteJid, {
+                                react: { text: '🔗', key: msg.key }
+                            });
+                        } catch {}
+                    } catch (err) {
+                        console.error(`[CHIP ASIA Name Checkout Error] ${phone}:`, err.message);
+                        await sendHumanReply(sock, remoteJid, {
+                            text: `Maaf, terdapat ralat semasa menjana pautan CHIP In Asia: ${err.message}. Sila taip *subs* untuk cuba semula.`
+                        }, { quoted: msg });
+                    }
+                    continue;
+                } else {
+                    user.awaitingCheckoutName = null;
+                    saveUsers(users);
+                }
+            }
+
+            // ---------------------------------------------------------
+            // 6. PENGESANAN MEDIA & SEKATAN KUOTA HARIAN / LANGGANAN
             // ---------------------------------------------------------
             const isDirectImage = !!inner.imageMessage;
             const docMsg = inner.documentMessage || inner.documentWithCaptionMessage?.message?.documentMessage;
@@ -8602,23 +8809,6 @@ async function startBot() {
             if (!inner.videoMessage && !isDirectImage && !isDocVideo && !isDocImage) {
                 if (docMsg) {
                     pushWaDebugLog('doc.skip', `jid=${remoteJid} mime=${docMime || 'none'} file=${docFileName || 'none'}`);
-                }
-                continue;
-            }
-
-            if (!isUserApproved(user, isSuperAdmin)) {
-                await sendHumanReply(sock, remoteJid, { text: PENDING_APPROVAL_MESSAGE }, { quoted: msg });
-                const nowMs = Date.now();
-                if (user && (!user.approvalNotifiedAt || (nowMs - user.approvalNotifiedAt) > 10 * 60 * 1000)) {
-                    user.approvalNotifiedAt = nowMs;
-                    saveUsers(users);
-                    notifyAdmins(
-                        sock,
-                        `🔔 *PERMINTAAN PENGESAHAN BAHARU*\n\n` +
-                        `• Nama: *${user.name || phone}*\n` +
-                        `• Nombor/ID: \`${user.phone || phone}\`\n` +
-                        `• Tindakan: Buka chat pengguna ini dan hantar */approve* (atau balas */approve ${user.phone || phone}*).`
-                    ).catch(() => {});
                 }
                 continue;
             }
@@ -8674,7 +8864,7 @@ async function startBot() {
                 }
             }
 
-            const isPaidOrAdmin = isUserApproved(user, isSuperAdmin);
+            const isPaidOrAdmin = isActive || isSuperAdminSender(msg, senderJid, user);
 
             // ---------------------------------------------------------
             // 7. CABANG A: PEMPROSESAN FOTO / IMEJ (Resolusi 2560px HD)
@@ -9108,11 +9298,36 @@ async function handleTelegramMessage(tgMsg) {
             );
             return;
         }
+        const inlineTgSubName = (tgTrimmedLower === '1' || tgTrimmedLower === '1.')
+            ? ''
+            : textContent.trim().replace(/^\/?(?:subs|subscribe)\b[:=\-\s]*/i, '').trim();
+        const inlineTgSubCheck = inlineTgSubName ? validateCustomerFullName(inlineTgSubName) : { valid: false };
+        if (inlineTgSubCheck.valid) {
+            user.realName = inlineTgSubCheck.formatted;
+            user.name = inlineTgSubCheck.formatted;
+            user.awaitingCheckoutName = null;
+            saveUsers(users);
+        }
+
+        if (!hasConfirmedCustomerName(user)) {
+            user.awaitingCheckoutName = {
+                planType: 'WA',
+                planTitle: 'Unlimited 30 Hari',
+                amountRM: '11.99',
+                days: 30,
+                appliedRefCode: user?.referredByCode || '',
+                requestedAt: Date.now()
+            };
+            saveUsers(users);
+            await sendTelegramMessage(chatId, buildRequireNameForPaymentPrompt(false), msgId);
+            return;
+        }
+
         try {
             const chipRes = await createChipCheckout({
                 userKey: tgKey,
                 phone: tgKey,
-                formattedName: formatTitleCaseName(fromName, tgKey),
+                formattedName: user.realName,
                 planType: 'WA',
                 planTitle: 'Unlimited 30 Hari',
                 amountRM: '11.99',
@@ -9121,13 +9336,12 @@ async function handleTelegramMessage(tgMsg) {
                 appliedRefCode: user?.referredByCode || ''
             });
             if (!isActive) user.status = 'WAITING';
+            user.awaitingCheckoutName = null;
             saveUsers(users);
 
-            await sendTelegramMessage(chatId,
-                `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
-                `${chipRes.checkout_url}\n\n` +
-                `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
-                `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
+            await sendTelegramMessage(
+                chatId,
+                buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: false }),
                 msgId
             );
         } catch (err) {
@@ -9137,13 +9351,37 @@ async function handleTelegramMessage(tgMsg) {
     }
 
     if (['/bayar', 'bayar', '/pakej', 'pakej', '/renew', 'renew', '/upgrade', 'upgrade'].includes(cmd)) {
+        const inlineTgPayName = textContent.trim().replace(/^\/?(?:bayar|pakej|renew|upgrade)\b[:=\-\s]*/i, '').trim();
+        const inlineTgPayCheck = inlineTgPayName ? validateCustomerFullName(inlineTgPayName) : { valid: false };
+        if (inlineTgPayCheck.valid) {
+            user.realName = inlineTgPayCheck.formatted;
+            user.name = inlineTgPayCheck.formatted;
+            user.awaitingCheckoutName = null;
+            saveUsers(users);
+        }
+
+        if (!hasConfirmedCustomerName(user)) {
+            user.awaitingCheckoutName = {
+                planType: 'WA',
+                planTitle: 'Unlimited 30 Hari',
+                amountRM: '11.99',
+                days: 30,
+                appliedRefCode: user?.referredByCode || '',
+                requestedAt: Date.now()
+            };
+            saveUsers(users);
+            await sendTelegramMessage(chatId, buildRequireNameForPaymentPrompt(false), msgId);
+            return;
+        }
+
         if (!isActive) user.status = 'WAITING';
+        user.awaitingCheckoutName = null;
         saveUsers(users);
         try {
             const chipRes = await createChipCheckout({
                 userKey: tgKey,
                 phone: tgKey,
-                formattedName: formatTitleCaseName(fromName, tgKey),
+                formattedName: user.realName,
                 planType: 'WA',
                 planTitle: 'Unlimited 30 Hari',
                 amountRM: '11.99',
@@ -9151,11 +9389,9 @@ async function handleTelegramMessage(tgMsg) {
                 platform: 'telegram',
                 appliedRefCode: user?.referredByCode || ''
             });
-            await sendTelegramMessage(chatId,
-                `Terima kasih. Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited usage selama 30 hari melalui pautan di bawah:\n\n` +
-                `${chipRes.checkout_url}\n\n` +
-                `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
-                `Akaun anda akan diaktifkan secara automatic sejurus pembayaran selesai.`,
+            await sendTelegramMessage(
+                chatId,
+                buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: false }),
                 msgId
             );
         } catch (err) {
@@ -9243,27 +9479,82 @@ async function handleTelegramMessage(tgMsg) {
             user.referredByCode = matchedReferrer.refCode;
             user.status = 'WAITING';
             saveUsers(users);
-            let tgRefCheckout = cleanPkgTemplate;
-            try {
-                const chipRes = await createChipCheckout({
-                    userKey: user.phone,
-                    phone: user.phone,
-                    formattedName: formatTitleCaseName(user.name, user.phone),
+            let tgRefCheckout = buildRequireNameForPaymentPrompt(false);
+            if (hasConfirmedCustomerName(user)) {
+                try {
+                    const chipRes = await createChipCheckout({
+                        userKey: user.phone,
+                        phone: user.phone,
+                        formattedName: user.realName,
+                        planType: 'WA',
+                        planTitle: 'Unlimited 30 Hari',
+                        amountRM: '11.99',
+                        days: 30,
+                        platform: 'telegram',
+                        appliedRefCode: matchedReferrer.refCode || ''
+                    });
+                    tgRefCheckout = buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: user.realName, isMarkdown: false });
+                } catch {}
+            } else {
+                user.awaitingCheckoutName = {
                     planType: 'WA',
                     planTitle: 'Unlimited 30 Hari',
                     amountRM: '11.99',
                     days: 30,
-                    platform: 'telegram',
-                    appliedRefCode: matchedReferrer.refCode || ''
-                });
-                tgRefCheckout =
-                    `Sila lengkapkan pembayaran RM11.99 untuk mengaktifkan akses unlimited selama 30 hari melalui pautan di bawah:\n\n` +
-                    `${chipRes.checkout_url}\n\n` +
-                    `Tip: Disarankan bayar menggunakan Touch 'n Go eWallet atau DuitNow QR untuk pengesahan pantas.\n` +
-                    `Akaun anda akan diaktifkan secara automatik sejurus pembayaran selesai.`;
-            } catch {}
+                    appliedRefCode: matchedReferrer.refCode || '',
+                    requestedAt: Date.now()
+                };
+                saveUsers(users);
+            }
             await sendTelegramMessage(chatId, `✓ KOD REFERRAL DISAHKAN\n\nAnda dijemput oleh ${matchedReferrer.name} (${matchedReferrer.refCode}).\n\n${tgRefCheckout}`, msgId);
             return;
+        }
+
+        if (user.awaitingCheckoutName) {
+            if (['batal', '/batal', 'cancel', '/cancel', 'exit'].includes(cmd)) {
+                user.awaitingCheckoutName = null;
+                saveUsers(users);
+                await sendTelegramMessage(chatId, 'Permintaan langganan dibatalkan. Hantar /subs bila-bila masa untuk melanggan semula.', msgId);
+                return;
+            }
+            const reqAgeMs = Date.now() - Number(user.awaitingCheckoutName.requestedAt || 0);
+            if (reqAgeMs < 30 * 60 * 1000) {
+                const nameCheck = validateCustomerFullName(textContent);
+                if (!nameCheck.valid) {
+                    await sendTelegramMessage(chatId, `${nameCheck.reason}\n\nSila balas dengan Nama Penuh anda (contoh: Ahmad Bin Ali), atau taip batal.`, msgId);
+                    return;
+                }
+                const pendingCheckout = user.awaitingCheckoutName;
+                user.realName = nameCheck.formatted;
+                user.name = nameCheck.formatted;
+                user.awaitingCheckoutName = null;
+                if (!isActive) user.status = 'WAITING';
+                saveUsers(users);
+                try {
+                    const chipRes = await createChipCheckout({
+                        userKey: user.phone,
+                        phone: user.phone,
+                        formattedName: nameCheck.formatted,
+                        planType: pendingCheckout.planType || 'WA',
+                        planTitle: pendingCheckout.planTitle || 'Unlimited 30 Hari',
+                        amountRM: pendingCheckout.amountRM || '11.99',
+                        days: pendingCheckout.days || 30,
+                        platform: 'telegram',
+                        appliedRefCode: pendingCheckout.appliedRefCode || user?.referredByCode || ''
+                    });
+                    await sendTelegramMessage(
+                        chatId,
+                        buildChipCheckoutMessage({ checkoutUrl: chipRes.checkout_url, customerName: nameCheck.formatted, isMarkdown: false }),
+                        msgId
+                    );
+                } catch (err) {
+                    await sendTelegramMessage(chatId, `Maaf, ralat menjana pautan CHIP In Asia: ${err.message}`, msgId);
+                }
+                return;
+            } else {
+                user.awaitingCheckoutName = null;
+                saveUsers(users);
+            }
         }
     }
 

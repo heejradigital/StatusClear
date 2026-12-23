@@ -1182,7 +1182,12 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
         </div>
         <h2 style="margin-top:6px;">WhatsApp Status HD — RM11.99 / 30 Hari</h2>
         <p class="muted" style="margin-top:6px;">Unlimited video &amp; foto HD tanpa pecah, auto-potong 60s, dan sokongan penuh semua format iPhone &amp; Android. Pengaktifan automatik selepas bayaran.</p>
-        <button id="logged-in-subscribe-btn" class="btn btn-primary btn-full" style="margin-top:16px;" type="button">Langgan Sekarang — RM11.99</button>
+        <div style="margin-top:16px;">
+          <label class="field-label" for="checkout-name-input">Nama Penuh Anda <span style="color:#C4F82A;">*</span></label>
+          <input id="checkout-name-input" class="input" type="text" maxlength="80" autocomplete="name" placeholder="Contoh: Ahmad Bin Ali" required>
+          <p class="muted" style="font-size:11px; margin-top:6px;">Wajib diisi sebelum ke gerbang pembayaran CHIP In Asia untuk rekod langganan.</p>
+        </div>
+        <button id="logged-in-subscribe-btn" class="btn btn-primary btn-full" style="margin-top:14px;" type="button">Langgan Sekarang — RM11.99</button>
         <p class="muted" style="font-size:12px; margin-top:10px; text-align:center;">Disarankan bayar melalui <strong>Touch &#39;n Go eWallet</strong> atau <strong>DuitNow QR</strong> untuk pengaktifan pantas.</p>
         <div id="checkout-alert" class="alert" role="alert"></div>
       </section>
@@ -1473,12 +1478,18 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           loggedInEl.classList.add('hidden');
           navPill.textContent = 'WhatsApp Status HD';
           navPill.className = 'nav-pill';
+          if ($('checkout-name-input')) $('checkout-name-input').value = '';
           return;
         }
         loggedOutEl.classList.add('hidden');
         loggedInEl.classList.remove('hidden');
         navPill.textContent = '+' + currentUser.phone;
         navPill.className = currentUser.isSubscribed ? 'nav-pill mono' : 'nav-pill muted mono';
+
+        const nameInput = $('checkout-name-input');
+        if (nameInput && !nameInput.value.trim() && currentUser.hasRealName && currentUser.realName) {
+          nameInput.value = currentUser.realName;
+        }
 
         $('user-phone-display').textContent = '+' + currentUser.phone;
         const badgeWrap = $('user-badge-wrap');
@@ -1551,7 +1562,15 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
           showToast('Log masuk disahkan');
           if (pendingAutoCheckout) {
             pendingAutoCheckout = false;
-            await handleCheckout($('logged-in-subscribe-btn'), $('checkout-alert'));
+            const nameInput = $('checkout-name-input');
+            const existingName = nameInput ? nameInput.value.trim() : '';
+            if (isValidCheckoutName(existingName)) {
+              await handleCheckout($('logged-in-subscribe-btn'), $('checkout-alert'));
+            } else if ($('logged-in-pricing-card')) {
+              $('logged-in-pricing-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+              setTimeout(() => { if (nameInput) nameInput.focus(); }, 250);
+              showAlert($('checkout-alert'), 'Sila masukkan nama penuh anda sebelum teruskan ke CHIP In Asia.', 'info');
+            }
           }
         } catch (err) {
           showAlert($('otp-alert'), err.message, 'error');
@@ -1560,25 +1579,44 @@ const FRONT_WEB_HTML = `<!DOCTYPE html>
         }
       }
 
+      function isValidCheckoutName(raw) {
+        const s = String(raw || '').replace(/\s+/g, ' ').trim();
+        if (s.length < 2 || s.length > 80) return false;
+        if (/^[\d\s+\-().]+$/.test(s)) return false;
+        const letters = s.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\u4E00-\u9FFF]/g) || [];
+        if (letters.length < 2) return false;
+        if (/^(ahli|pengguna|member|customer|pelanggan wasap clear|unknown|none|test|user\s*\d*)$/i.test(s)) return false;
+        return true;
+      }
+
       async function handleCheckout(btnEl, alertEl) {
         if (!currentUser) {
           pendingAutoCheckout = true;
           $('otp-login-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
           setTimeout(() => $('phone-input').focus(), 250);
-          showAlert($('otp-alert'), 'Sahkan nombor WhatsApp anda dahulu — pautan bayaran RM11.99 akan terus dibuka selepas kod disahkan.', 'info');
+          showAlert($('otp-alert'), 'Sahkan nombor WhatsApp anda dahulu, kemudian masukkan nama penuh anda untuk ke pautan bayaran RM11.99.', 'info');
+          return;
+        }
+        const nameInput = $('checkout-name-input');
+        const fullName = nameInput ? nameInput.value.replace(/\s+/g, ' ').trim() : '';
+        if (!isValidCheckoutName(fullName)) {
+          if ($('logged-in-pricing-card')) $('logged-in-pricing-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(() => { if (nameInput) nameInput.focus(); }, 200);
+          showAlert($('checkout-alert'), 'Sila masukkan nama penuh anda (sekurang-kurangnya 2 huruf) sebelum masuk ke gerbang pembayaran.', 'error');
           return;
         }
         hideAlert(alertEl);
+        hideAlert($('checkout-alert'));
         if (btnEl) btnEl.disabled = true;
         try {
-          const res = await apiPost('/api/web/checkout', {});
+          const res = await apiPost('/api/web/checkout', { fullName });
           if (res.checkoutUrl) {
             window.location.href = res.checkoutUrl;
           } else {
             throw new Error('Pautan bayaran tidak ditemui.');
           }
         } catch (err) {
-          showAlert(alertEl || $('upload-alert'), err.message, 'error');
+          showAlert(alertEl || $('checkout-alert') || $('upload-alert'), err.message, 'error');
         } finally {
           if (btnEl) btnEl.disabled = false;
         }
