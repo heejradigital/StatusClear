@@ -4572,7 +4572,7 @@ function applyPendingUserMigrations() {
     try {
         const cfg = loadConfig();
         if (!cfg.migrations) cfg.migrations = {};
-        if (cfg.migrations.alifRef1_v1 && cfg.migrations.nazhanRefAlif_v1 && cfg.migrations.irfanAnuarPlus2Months_v1 && cfg.migrations.faris166RefCode_v1) {
+        if (cfg.migrations.alifRef1_v1 && cfg.migrations.nazhanRefAlif_v1 && cfg.migrations.irfanAnuarPlus2Months_v1 && cfg.migrations.faris166RefCode_v1 && cfg.migrations.adzminNov24Fix_v1) {
             return false;
         }
 
@@ -4642,6 +4642,36 @@ function applyPendingUserMigrations() {
             usersChanged = true;
             cfgChanged = true;
             console.log(`[Migration] Restored Faris Ramlan (${faris.phone}) referral code to FARIS166 (prev: ${oldCode || 'none'}).`);
+        }
+
+        const adzmin = users['601137126784']
+            || uniqueUsers.find(u => u.phone === '601137126784')
+            || uniqueUsers.find(u => String(u.name || '').trim().toLowerCase() === 'adzmin' && u.phone !== '60');
+        if (!cfg.migrations.adzminNov24Fix_v1) {
+            if (adzmin) {
+                const targetExpMs = new Date('2026-12-24T15:59:59.000Z').getTime(); // 24/12/2026 23:59:59 MYT (30 hari dari 24 Nov 2026)
+                normalizeUserTiers(adzmin);
+                adzmin.waExpiredAt = targetExpMs;
+                adzmin.expiredAt = Math.max(targetExpMs, adzmin.ttExpiredAt || 0);
+                adzmin.subscriptionExpiry = targetExpMs;
+                adzmin.subscribedAt = '2026-11-24T00:00:00.000Z';
+                adzmin.status = 'ACTIVE';
+                adzmin.reminded3Days = false;
+                adzmin.reminded1DayForExp = null;
+                users[adzmin.phone] = adzmin;
+                if (adzmin.lid) users[adzmin.lid] = adzmin;
+                usersChanged = true;
+                console.log(`[Migration] Updated Adzmin (${adzmin.phone}) to 24 Nov 2026 start -> expiry 24/12/2026.`);
+            }
+            for (const k of Object.keys(users)) {
+                if (k === '60' || users[k]?.phone === '60') {
+                    delete users[k];
+                    usersChanged = true;
+                    console.log(`[Migration] Removed malformed stray user key '${k}'.`);
+                }
+            }
+            cfg.migrations.adzminNov24Fix_v1 = true;
+            cfgChanged = true;
         }
 
         if (usersChanged) saveUsers(users);
@@ -5566,6 +5596,36 @@ async function recoverSubscribersFromHitPay(force = false) {
             }
         }
 
+        const adzmin = users['601137126784']
+            || uniqueUsers.find(u => u.phone === '601137126784')
+            || uniqueUsers.find(u => String(u.name || '').trim().toLowerCase() === 'adzmin' && u.phone !== '60');
+        if (!cfg.migrations.adzminNov24Fix_v1) {
+            if (adzmin) {
+                const targetExpMs = new Date('2026-12-24T15:59:59.000Z').getTime(); // 24/12/2026 23:59:59 MYT (30 hari dari 24 Nov 2026)
+                normalizeUserTiers(adzmin);
+                adzmin.waExpiredAt = targetExpMs;
+                adzmin.expiredAt = Math.max(targetExpMs, adzmin.ttExpiredAt || 0);
+                adzmin.subscriptionExpiry = targetExpMs;
+                adzmin.subscribedAt = '2026-11-24T00:00:00.000Z';
+                adzmin.status = 'ACTIVE';
+                adzmin.reminded3Days = false;
+                adzmin.reminded1DayForExp = null;
+                users[adzmin.phone] = adzmin;
+                if (adzmin.lid) users[adzmin.lid] = adzmin;
+                usersChanged = true;
+                console.log(`[Migration] Updated Adzmin (${adzmin.phone}) to 24 Nov 2026 start -> expiry 24/12/2026.`);
+            }
+            for (const k of Object.keys(users)) {
+                if (k === '60' || users[k]?.phone === '60') {
+                    delete users[k];
+                    usersChanged = true;
+                    console.log(`[Migration] Removed malformed stray user key '${k}'.`);
+                }
+            }
+            cfg.migrations.adzminNov24Fix_v1 = true;
+            cfgChanged = true;
+        }
+
         if (usersChanged) saveUsers(users);
         if (txAdded > 0) saveStats(stats);
         console.log(`[HitPay Recovery] Disemak ${payments.length} transaksi HitPay -> ${restored} ahli dipulihkan/dikemaskini, ${txAdded} transaksi disimpan.`);
@@ -6473,6 +6533,25 @@ function ensureHttpServer() {
         const targetUser = users[targetPhone] || Object.values(users).find(u => u && (u.phone === targetPhone || u.lid === targetPhone));
         if (!targetUser) {
             return res.status(404).json({ error: 'Pengguna tidak ditemui.' });
+        }
+
+        if (action === 'setExpiry') {
+            normalizeUserTiers(targetUser);
+            const rawIso = req.body?.expiryIso ? String(req.body.expiryIso).trim() : '';
+            let newExpMs = rawIso ? new Date(rawIso).getTime() : NaN;
+            if (isNaN(newExpMs)) {
+                const days = Math.max(1, Math.min(3650, parseInt(req.body?.days, 10) || 30));
+                newExpMs = Date.now() + days * 24 * 60 * 60 * 1000;
+            }
+            targetUser.waExpiredAt = newExpMs;
+            targetUser.expiredAt = Math.max(newExpMs, targetUser.ttExpiredAt || 0);
+            targetUser.subscriptionExpiry = newExpMs;
+            if (req.body?.subscribedAt) targetUser.subscribedAt = String(req.body.subscribedAt);
+            targetUser.status = newExpMs > Date.now() ? 'ACTIVE' : 'EXPIRED';
+            targetUser.reminded3Days = false;
+            targetUser.reminded1DayForExp = null;
+            saveUsers(users);
+            return res.json({ success: true, message: `Tarikh tamat ${targetUser.phone} dikemas kini ke ${new Date(newExpMs).toLocaleDateString('ms-MY')}.` });
         }
 
         if (action === 'activate30') {
