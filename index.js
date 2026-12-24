@@ -7066,22 +7066,37 @@ async function startBot() {
         }
     });
 
+    const processedIncomingMsgIds = new Set();
     sock.ev.on('messages.upsert', async (m) => {
         if (!m.messages || m.messages.length === 0) return;
-        if (m.type && m.type !== 'notify') {
-            for (const m0 of m.messages) {
-                const j0 = m0.key?.remoteJid || '';
-                if (!j0.endsWith('@g.us') && !j0.endsWith('@broadcast') && !j0.endsWith('@newsletter')) {
-                    pushWaDebugLog('upsert.skip', `type=${m.type} jid=${j0} fromMe=${!!m0.key?.fromMe}`);
-                }
-            }
-            return;
-        }
+        const isNotify = !m.type || m.type === 'notify';
+        const isAppend = m.type === 'append';
+        if (!isNotify && !isAppend) return;
 
         for (const msg of m.messages) {
             try {
             const dbgJid = msg.key?.remoteJid || '';
             const dbgAlt = msg.key?.remoteJidAlt || msg.key?.participantAlt || '';
+            if (isAppend) {
+                const rawTs = msg.messageTimestamp;
+                const tsSec = Number(typeof rawTs === 'object' && rawTs !== null ? (rawTs.low ?? rawTs) : rawTs) || 0;
+                const ageMs = tsSec > 0 ? (Date.now() - tsSec * 1000) : Infinity;
+                const isRecentInbound = !msg.key?.fromMe && ageMs >= -30000 && ageMs <= 180000;
+                if (!isRecentInbound) {
+                    if (!dbgJid.endsWith('@g.us') && !dbgJid.endsWith('@broadcast') && !dbgJid.endsWith('@newsletter')) {
+                        pushWaDebugLog('upsert.skip', `type=${m.type} jid=${dbgJid} fromMe=${!!msg.key?.fromMe}`);
+                    }
+                    continue;
+                }
+            }
+            if (msg.key?.id) {
+                if (processedIncomingMsgIds.has(msg.key.id)) continue;
+                processedIncomingMsgIds.add(msg.key.id);
+                if (processedIncomingMsgIds.size > 1000) {
+                    const firstId = processedIncomingMsgIds.values().next().value;
+                    if (firstId) processedIncomingMsgIds.delete(firstId);
+                }
+            }
             if (!dbgJid.endsWith('@g.us') && !dbgJid.endsWith('@broadcast') && !dbgJid.endsWith('@newsletter')) {
                 const dbgInner = unwrapMessage(msg.message);
                 const dbgTypes = dbgInner ? Object.keys(dbgInner).filter(k => k !== 'messageContextInfo').join(',') : 'NO_INNER';
