@@ -912,6 +912,39 @@ function hasAnyAccess(user, isSuperAdmin = false) {
     return hasWaAccess(user, isSuperAdmin) || hasTtAccess(user, isSuperAdmin);
 }
 
+function mergeLoadedUserEntry(existing, incoming, p) {
+    if (!existing) return { ...incoming, phone: p };
+    const existingWaExp = Number(existing.waExpiredAt || existing.expiredAt || existing.subscriptionExpiry || 0) || 0;
+    const incomingWaExp = Number(incoming.waExpiredAt || incoming.expiredAt || incoming.subscriptionExpiry || 0) || 0;
+    const existingTtExp = Number(existing.ttExpiredAt || 0) || 0;
+    const incomingTtExp = Number(incoming.ttExpiredAt || 0) || 0;
+    const bestWaExp = Math.max(existingWaExp, incomingWaExp);
+    const bestTtExp = Math.max(existingTtExp, incomingTtExp);
+    const bestExp = Math.max(bestWaExp, bestTtExp);
+
+    const newerIsIncoming = incomingWaExp > existingWaExp;
+    const base = newerIsIncoming ? { ...existing, ...incoming } : { ...incoming, ...existing };
+    base.phone = p;
+    base.waExpiredAt = bestWaExp > 0 ? bestWaExp : (base.waExpiredAt || null);
+    base.ttExpiredAt = bestTtExp > 0 ? bestTtExp : (base.ttExpiredAt || null);
+    base.expiredAt = bestExp > 0 ? bestExp : (base.expiredAt || null);
+    base.subscriptionExpiry = base.waExpiredAt || base.expiredAt || null;
+    if (bestExp > Date.now()) base.status = 'ACTIVE';
+    base.lid = existing.lid || incoming.lid || null;
+    base.jid = incoming.jid || existing.jid || null;
+    base.altJid = incoming.altJid || existing.altJid || null;
+    base.realName = (incoming.realName && validateCustomerFullName(incoming.realName).valid)
+        ? incoming.realName
+        : ((existing.realName && validateCustomerFullName(existing.realName).valid) ? existing.realName : (base.realName || null));
+    if (base.realName) base.name = base.realName;
+    if (incoming.awaitingCheckoutName !== undefined) {
+        base.awaitingCheckoutName = incoming.awaitingCheckoutName;
+    } else if (existing.awaitingCheckoutName !== undefined) {
+        base.awaitingCheckoutName = existing.awaitingCheckoutName;
+    }
+    return base;
+}
+
 function loadUsers() {
     try {
         let merged = {};
@@ -984,35 +1017,11 @@ function loadUsers() {
                 for (const [k, v] of Object.entries(localUsers)) {
                     const p = normalizeIdentifier(v.phone || k);
                     if (p) {
-                        const existing = merged[p];
-                        const incomingIsActive = !!(
-                            (v.waExpiredAt && v.waExpiredAt > Date.now()) ||
-                            (v.expiredAt && v.expiredAt > Date.now()) ||
-                            v.status === 'ACTIVE'
-                        );
-                        const existingIsActive = !!(
-                            existing && (
-                                (existing.waExpiredAt && existing.waExpiredAt > Date.now()) ||
-                                (existing.expiredAt && existing.expiredAt > Date.now()) ||
-                                existing.status === 'ACTIVE'
-                            )
-                        );
-                        if (existingIsActive && !incomingIsActive) {
-                            continue;
-                        }
-                        merged[p] = { ...existing, ...v, phone: p };
-                        if (v.lid) {
-                            const cleanLid = normalizeIdentifier(v.lid);
-                            const existingLid = merged[cleanLid];
-                            const existingLidActive = !!(
-                                existingLid && (
-                                    (existingLid.waExpiredAt && existingLid.waExpiredAt > Date.now()) ||
-                                    (existingLid.expiredAt && existingLid.expiredAt > Date.now())
-                                )
-                            );
-                            if (!existingLidActive || incomingIsActive) {
-                                merged[cleanLid] = merged[p];
-                            }
+                        merged[p] = mergeLoadedUserEntry(merged[p], v, p);
+                        const lidRaw = merged[p].lid || v.lid;
+                        if (lidRaw) {
+                            const cleanLid = normalizeIdentifier(lidRaw);
+                            if (cleanLid) merged[cleanLid] = merged[p];
                         }
                     }
                 }
@@ -1026,46 +1035,11 @@ function loadUsers() {
                 for (const [k, v] of Object.entries(persistentUsers)) {
                     const p = normalizeIdentifier(v.phone || k);
                     if (p) {
-                        const existing = merged[p];
-                        const incomingIsActive = !!(
-                            (v.waExpiredAt && v.waExpiredAt > Date.now()) ||
-                            (v.expiredAt && v.expiredAt > Date.now()) ||
-                            (v.subscriptionExpiry && v.subscriptionExpiry > Date.now()) ||
-                            v.status === 'ACTIVE'
-                        );
-                        const existingIsActive = !!(
-                            existing && (
-                                (existing.waExpiredAt && existing.waExpiredAt > Date.now()) ||
-                                (existing.expiredAt && existing.expiredAt > Date.now()) ||
-                                (existing.subscriptionExpiry && existing.subscriptionExpiry > Date.now()) ||
-                                existing.status === 'ACTIVE'
-                            )
-                        );
-                        if (existingIsActive && !incomingIsActive) {
-                            merged[p] = {
-                                ...v,
-                                ...existing,
-                                phone: p,
-                                lid: existing.lid || v.lid || null,
-                                jid: existing.jid || v.jid || null,
-                                altJid: existing.altJid || v.altJid || null
-                            };
-                        } else {
-                            merged[p] = { ...existing, ...v, phone: p };
-                        }
-                        if (v.lid) {
-                            const cleanLid = normalizeIdentifier(v.lid);
-                            const existingLid = merged[cleanLid];
-                            const existingLidActive = !!(
-                                existingLid && (
-                                    (existingLid.waExpiredAt && existingLid.waExpiredAt > Date.now()) ||
-                                    (existingLid.expiredAt && existingLid.expiredAt > Date.now()) ||
-                                    (existingLid.subscriptionExpiry && existingLid.subscriptionExpiry > Date.now())
-                                )
-                            );
-                            if (!existingLidActive || incomingIsActive || existingIsActive) {
-                                merged[cleanLid] = merged[p];
-                            }
+                        merged[p] = mergeLoadedUserEntry(merged[p], v, p);
+                        const lidRaw = merged[p].lid || v.lid;
+                        if (lidRaw) {
+                            const cleanLid = normalizeIdentifier(lidRaw);
+                            if (cleanLid) merged[cleanLid] = merged[p];
                         }
                     }
                 }
@@ -1085,6 +1059,20 @@ function loadUsers() {
 
 function saveUsers(data) {
     try {
+        if (data && typeof data === 'object') {
+            const seen = new Set();
+            for (const u of Object.values(data)) {
+                if (!u || typeof u !== 'object' || !u.phone || seen.has(u)) continue;
+                seen.add(u);
+                const p = normalizeIdentifier(u.phone) || u.phone;
+                const target = data[p] && seen.has(data[p]) ? data[p] : u;
+                data[p] = target;
+                if (target.lid) {
+                    const cleanLid = normalizeIdentifier(target.lid);
+                    if (cleanLid) data[cleanLid] = target;
+                }
+            }
+        }
         fs.writeFileSync(USERS_FILE, JSON.stringify(data, null, 2));
         if (AUTH_DIR && fs.existsSync(AUTH_DIR)) {
             try { fs.writeFileSync(PERSISTENT_USERS_FILE, JSON.stringify(data, null, 2)); } catch {}
@@ -6592,6 +6580,8 @@ function ensureHttpServer() {
                 targetUser.status = 'ACTIVE';
             }
             await bindUserLidOnWhatsApp(users, targetUser);
+            users[targetUser.phone] = targetUser;
+            if (targetUser.lid) users[targetUser.lid] = targetUser;
             saveUsers(users);
             return res.json({ success: true, message: `Ahli ${targetUser.phone} diaktifkan (+${days} hari).` });
         }
@@ -6616,6 +6606,8 @@ function ensureHttpServer() {
             targetUser.status = newExpMs > Date.now() ? 'ACTIVE' : 'EXPIRED';
             targetUser.reminded3Days = false;
             targetUser.reminded1DayForExp = null;
+            users[targetUser.phone] = targetUser;
+            if (targetUser.lid) users[targetUser.lid] = targetUser;
             saveUsers(users);
             return res.json({ success: true, message: `Tarikh tamat ${targetUser.phone} dikemas kini ke ${new Date(newExpMs).toLocaleDateString('ms-MY')}.` });
         }
@@ -6629,6 +6621,8 @@ function ensureHttpServer() {
             targetUser.subscriptionExpiry = targetUser.waExpiredAt;
             targetUser.status = 'ACTIVE';
             await bindUserLidOnWhatsApp(users, targetUser);
+            users[targetUser.phone] = targetUser;
+            if (targetUser.lid) users[targetUser.lid] = targetUser;
             saveUsers(users);
             return res.json({ success: true, message: `Langganan 30 hari diaktifkan untuk ${targetUser.phone}.` });
         }
@@ -8327,7 +8321,8 @@ async function startBot() {
                 }, { quoted: msg });
                 continue;
             }
-            if (matchedReferrer) {
+            const isExplicitRefSyntax = /^(?:ref|referral|referal|kod|code)\b/i.test(cleanText) || /^(?:CS|REF)-/i.test(extractedRefCode);
+            if (matchedReferrer && (!user?.awaitingCheckoutName || isExplicitRefSyntax)) {
                 const userCanonicalPhone = user?.phone || phone;
                 if (user && (userCanonicalPhone === matchedReferrer.phone || (user.refCode && user.refCode.toUpperCase() === matchedReferrer.refCode.toUpperCase()))) {
                     recordReferralAttempt({
